@@ -97,9 +97,10 @@ async function archiveBefore(db: any, cutoff: string, now: Date): Promise<string
     if (!range) throw new Error(`Mois illisible : ${month}`);
     const whole = await isMonthWhole(db, month, range, archives);
     const totals = totalsOf(month, await loadDataset(db, range), filter, whole);
+    // Deux purges en même temps : le premier total enregistré reste, car il est forcément calculé avant toute suppression
     const { error } = await db
       .from('site_settings')
-      .upsert({ key: `${PREFIX}${month}`, value: JSON.stringify(totals) }, { onConflict: 'key' });
+      .upsert({ key: `${PREFIX}${month}`, value: JSON.stringify(totals) }, { onConflict: 'key', ignoreDuplicates: true });
     if (error) throw new Error(error.message);
     archives.push(totals);
   }

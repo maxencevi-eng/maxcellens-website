@@ -44,6 +44,8 @@ export type AdminModalProps = {
   flushBody?: boolean;
   /** Classe additionnelle sur le corps défilant. */
   bodyClassName?: string;
+  /** Fixe la modale en haut : elle ne bouge plus quand la hauteur du contenu change. */
+  alignTop?: boolean;
   /** Désactive la fermeture au clic sur l'overlay. */
   disableOverlayClose?: boolean;
 };
@@ -75,6 +77,7 @@ export default function AdminModal({
   footer = 'auto',
   flushBody = false,
   bodyClassName,
+  alignTop = false,
   disableOverlayClose = false,
 }: AdminModalProps) {
   const id = useId();
@@ -168,7 +171,7 @@ export default function AdminModal({
     >
       <div
         ref={panelRef}
-        className={`${styles.panel} ${styles[size]}`}
+        className={`${styles.panel} ${styles[size]} ${alignTop ? styles.alignTop : ''}`}
         role="dialog"
         aria-modal="true"
         aria-label={title}

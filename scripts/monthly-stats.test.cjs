@@ -257,8 +257,9 @@ function fakeDb(tables, failing = '', failingDelete = '') {
           removing = true;
           return query;
         },
-        upsert: async (value) => {
+        upsert: async (value, options = {}) => {
           if (table === failing) return { error: { message: 'en panne' } };
+          if (options.ignoreDuplicates && tables[table]?.some((one) => one.key === value.key)) return { error: null };
           tables[table] = [...(tables[table] ?? []).filter((one) => one.key !== value.key), value];
           return { error: null };
         },
@@ -364,6 +365,32 @@ test('si l’archivage échoue, rien n’est supprimé ; une suppression interro
   assert.equal(archived.visitors, 1200);
   assert.equal((await purgeBefore(fakeDb(data), RANGE.until, now)).deleted, total);
   assert.deepEqual(await monthlyStats(fakeDb(data), '2026-11', RANGE, null), archived);
+});
+
+test('une purge lancée deux fois ne remplace jamais un total déjà enregistré', async () => {
+  const now = new Date('2026-12-20T12:00:00Z');
+  const data = tables();
+  const expected = await monthlyStats(fakeDb(data), '2026-11', RANGE, null);
+
+  // La seconde purge n'a pas vu l'archive, puis calcule novembre alors que tout est déjà supprimé
+  const late = structuredClone(data);
+  await purgeBefore(fakeDb(data), RANGE.until, now);
+  const saved = data.site_settings;
+  late.analytics_sessions = late.analytics_sessions.slice(0, 5);
+  const db = fakeDb(late);
+  const slow = {
+    from: (table) => {
+      const query = db.from(table);
+      const upsert = query.upsert;
+      query.upsert = async (...args) => {
+        late.site_settings = [...saved];
+        return upsert(...args);
+      };
+      return query;
+    },
+  };
+  await purgeBefore(slow, RANGE.until, now);
+  assert.deepEqual(await monthlyStats(fakeDb(late), '2026-11', RANGE, null), expected);
 });
 
 test('un ticket de ZIP ne peut être ni inventé ni modifié', () => {

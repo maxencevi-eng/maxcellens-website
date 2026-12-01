@@ -157,6 +157,7 @@ export default function StatisticsModal({ onClose }: { onClose: () => void }) {
       title="Statistiques"
       subtitle="Site public uniquement : l’admin, les galeries clients et le Bureau à la carte ne sont pas comptés."
       size="xl"
+      alignTop
       onClose={onClose}
       footer={null}
       tabs={TABS}
