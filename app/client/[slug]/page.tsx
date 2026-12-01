@@ -13,6 +13,9 @@ import { siteLogoUrl } from '@/lib/clientGalleries/logo';
 
 export const dynamic = 'force-dynamic';
 
+/** Documents que le navigateur sait afficher. « Ouvrir » téléchargerait les autres sans l'inscrire au journal. */
+const OPENABLE = new Set(['pdf', 'txt', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'mp3', 'wav', 'm4a', 'mp4']);
+
 type Props = {
   params: Promise<{ slug: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
@@ -102,7 +105,7 @@ export default async function ClientGalleryPage({ params, searchParams }: Props)
       src:
         kind === 'video'
           ? presign('GET', objectKey(g.id, p.id, 'original', p.ext), { expires: 12 * 3600, stableWindowSec: 6 * 3600 })
-          : kind === 'file' && download.enabled
+          : kind === 'file' && download.enabled && OPENABLE.has(String(p.ext).toLowerCase())
             ? presign('GET', objectKey(g.id, p.id, 'original', p.ext), { expires: 6 * 3600, query: { 'response-content-disposition': 'inline' } })
             : null,
     };

@@ -1,296 +1,124 @@
+import { createHash, timingSafeEqual } from 'crypto';
 import { NextResponse } from 'next/server';
+import { requireAdmin } from '../../../../../lib/adminAuth';
+import { hashedIpList } from '../../../../../lib/analytics';
+import { RESET_KEY, RETENTION_DAYS, deleteSessions, purgeBefore } from '../../../../../lib/analyticsArchive';
+import { addMonths, parisDay, startOfDay } from '../../../../../lib/analyticsPeriod';
+import { chunks, isBotSession, readAll, type SessionRow } from '../../../../../lib/analyticsStats';
 import { supabaseAdmin } from '../../../../../lib/supabaseAdmin';
-import { hashIp } from '../../../../../lib/analytics';
-import { isLikelyBot, isLikelyDatacenterIp } from '../../../../../lib/bot-detection';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
-const RETENTION_MONTHS = 3;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const digest = (value: string) => createHash('sha256').update(value).digest();
 
-export async function GET(req: Request) {
-  return POST(req);
+function isCron(req: Request): boolean {
+  const expected = process.env.CRON_SECRET?.trim();
+  if (!expected) return false;
+  const given =
+    req.headers.get('x-cron-secret')?.trim() ||
+    new URL(req.url).searchParams.get('secret')?.trim() ||
+    req.headers.get('authorization')?.replace(/^Bearer\s+/i, '').trim() ||
+    '';
+  return timingSafeEqual(digest(given), digest(expected));
 }
 
-async function getAuthUser(req: Request) {
-  const authHeader = req.headers.get('authorization');
-  const token = authHeader?.replace(/^Bearer\s+/i, '')?.trim();
-  if (!token || !supabaseAdmin) return null;
-  try {
-    const { data: { user }, error } = await supabaseAdmin.auth.getUser(token);
-    if (error || !user) return null;
-    return user;
-  } catch {
-    return null;
+/** Purge automatique : au-delà de 3 mois, seuls les totaux mensuels anonymes restent. */
+const purgeOld = () => purgeBefore(supabaseAdmin, new Date(Date.now() - RETENTION_DAYS * DAY_MS).toISOString());
+
+async function purgeAll() {
+  const month = parisDay(new Date()).slice(0, 7);
+  const past = await purgeBefore(supabaseAdmin, startOfDay(`${month}-01`).toISOString());
+  // Enregistré une fois les mois passés archivés, et avant d'entamer le mois en cours
+  const { error } = await supabaseAdmin
+    .from('site_settings')
+    .upsert({ key: RESET_KEY, value: new Date().toISOString() }, { onConflict: 'key' });
+  if (error) throw new Error(error.message);
+  const rest = await purgeBefore(supabaseAdmin, new Date().toISOString());
+  return { deleted: past.deleted + rest.deleted, archived: past.archived };
+}
+
+async function purgeBots() {
+  const sessions = await readAll<SessionRow>((from, to) =>
+    supabaseAdmin
+      .from('analytics_sessions')
+      .select('id, session_id, ip, user_agent, is_bot')
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
+  return { deleted: await deleteSessions(supabaseAdmin, sessions.filter(isBotSession)) };
+}
+
+async function purgeVisitors(hashes: string[]) {
+  const found: { id: string; session_id: string }[] = [];
+  for (const batch of chunks([...new Set(hashes)], 50)) {
+    found.push(
+      ...(await readAll<{ id: string; session_id: string }>((from, to) =>
+        supabaseAdmin
+          .from('analytics_sessions')
+          .select('id, session_id')
+          .in('ip_hash', batch)
+          .order('id', { ascending: true })
+          .range(from, to),
+      )),
+    );
   }
+  return { deleted: await deleteSessions(supabaseAdmin, found) };
+}
+
+async function answer(purge: () => Promise<{ deleted: number; archived?: string[] }>) {
+  try {
+    return NextResponse.json({ ok: true, ...(await purge()) });
+  } catch (error) {
+    console.error('analytics purge error', error);
+    return NextResponse.json({ error: 'Purge interrompue. Vous pouvez la relancer sans risque.' }, { status: 500 });
+  }
+}
+
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.map((one) => String(one).trim()).filter(Boolean) : [];
+
+/** GET : réservé à la tâche planifiée (vercel.json), avec CRON_SECRET. Ne fait que la purge des 3 mois. */
+export async function GET(req: Request) {
+  if (!supabaseAdmin) return NextResponse.json({ error: 'Admin not configured' }, { status: 503 });
+  if (!isCron(req)) return NextResponse.json({ error: 'Non autorisé' }, { status: 401 });
+  return answer(purgeOld);
 }
 
 /**
- * POST /api/admin/analytics/purge
- * Supprime les sessions analytics de plus de 3 mois (les événements sont supprimés en CASCADE).
- * Protégé par : JWT admin (Authorization: Bearer) OU secret cron (header X-Cron-Secret = CRON_SECRET).
- * Pour planifier : Vercel Cron (vercel.json) ou cron-job.org en appelant cette URL avec le secret.
+ * POST : actions de l'admin.
+ * Sans option : plus de 3 mois. `?olderThan=1month` : avant le 1er du mois dernier.
+ * `?bots=1` : robots reconnus. `?all=1` : tout. Corps `{ ips }` ou `{ hashes }` : ces visiteurs.
+ * Les totaux mensuels anonymes sont enregistrés avant toute suppression par date.
  */
 export async function POST(req: Request) {
-  try {
-    if (!supabaseAdmin) return NextResponse.json({ error: 'Admin not configured' }, { status: 503 });
+  const params = new URL(req.url).searchParams;
+  const on = (name: string) => ['1', 'true'].includes(params.get(name) ?? '');
+  if (supabaseAdmin && isCron(req)) return answer(purgeOld);
+  const denied = await requireAdmin(req);
+  if (denied) return denied;
 
-    const url = new URL(req.url);
-    const authHeader = req.headers.get('authorization')?.trim();
-    const cronSecret =
-      req.headers.get('x-cron-secret')?.trim() ||
-      url.searchParams.get('secret')?.trim() ||
-      (authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '');
-    const expectedSecret = process.env.CRON_SECRET;
-    const isCron = !!expectedSecret && cronSecret === expectedSecret;
-    const user = await getAuthUser(req);
-
-    if (!isCron && !user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-
-    const purgeAll = url.searchParams.get('all') === '1' || url.searchParams.get('all') === 'true';
-    const purgeBotsOnly = url.searchParams.get('bots') === '1' || url.searchParams.get('bots') === 'true';
-    const olderThan1Month = url.searchParams.get('olderThan') === '1month';
-    let purgeIps = url.searchParams.getAll('ip').map((s) => s.trim()).filter(Boolean);
-    if (purgeIps.length === 0) {
-      const single = url.searchParams.get('ip')?.trim();
-      if (single) purgeIps = [single];
-    }
-    let purgeHashes: string[] = [];
-    if (purgeIps.length === 0 && !purgeAll) {
-      try {
-        const body = (await req.json().catch(() => ({}))) as { ips?: unknown; hashes?: unknown };
-        if (Array.isArray(body?.ips)) purgeIps = body.ips.map((x: unknown) => String(x).trim()).filter(Boolean);
-        if (Array.isArray(body?.hashes)) purgeHashes = body.hashes.map((x: unknown) => String(x).trim()).filter(Boolean);
-      } catch (_) {}
-    }
-
-    let deletedRecords: { id: string }[] = [];
-
-    if (purgeBotsOnly) {
-      // Purge bots only
-      let sessionsRes = await supabaseAdmin
-        .from('analytics_sessions')
-        .select('id, session_id, ip, user_agent, is_bot, human_validated');
-      if (sessionsRes.error && /column.*user_agent/i.test(sessionsRes.error.message)) {
-        return NextResponse.json({ error: 'Colonne user_agent absente. Exécutez la migration analytics (user_agent).' }, { status: 400 });
-      }
-      if (sessionsRes.error && /column.*is_bot/i.test(sessionsRes.error.message)) {
-        sessionsRes = await supabaseAdmin
-          .from('analytics_sessions')
-          .select('id, session_id, ip, user_agent, human_validated');
-      }
-      if (sessionsRes.error) {
-        console.error('analytics purge bots fetch error', sessionsRes.error);
-        return NextResponse.json({ error: sessionsRes.error.message }, { status: 500 });
-      }
-      const allSessions = (sessionsRes.data || []) as { id: string; session_id: string; ip?: string | null; user_agent?: string | null; is_bot?: boolean | null; human_validated?: boolean | null }[];
-      const hasBotColumn = allSessions.length > 0 && 'is_bot' in allSessions[0];
-      
-      // 1. Calculer les durées pour TOUTES les sessions (comme le filtre principal)
-      const allSessionIds = allSessions.map((s) => s.session_id);
-      const sessionDurations = new Map<string, number>();
-      if (allSessionIds.length > 0) {
-        const BATCH = 100;
-        for (let i = 0; i < allSessionIds.length; i += BATCH) {
-          const chunk = allSessionIds.slice(i, i + BATCH);
-          
-          // Récupérer tous les événements avec timestamps (comme le dashboard)
-          const eventsRes = await supabaseAdmin
-            .from('analytics_events')
-            .select('session_id, created_at, event_type, duration')
-            .in('session_id', chunk)
-            .order('created_at', { ascending: true });
-            
-          if (eventsRes.data) {
-            // Grouper les événements par session
-            const eventsBySession = new Map<string, any[]>();
-            for (const e of eventsRes.data) {
-              if (!eventsBySession.has(e.session_id)) {
-                eventsBySession.set(e.session_id, []);
-              }
-              eventsBySession.get(e.session_id)!.push(e);
-            }
-            
-            // Calculer la durée de chaque session (comme le dashboard)
-            for (const [sessionId, events] of eventsBySession) {
-              let duration = 0;
-              
-              // Utiliser les timestamps (premier -> dernier événement)
-              if (events.length >= 2) {
-                const firstEvent = new Date(events[0].created_at);
-                const lastEvent = new Date(events[events.length - 1].created_at);
-                duration = lastEvent.getTime() - firstEvent.getTime();
-              }
-              
-              sessionDurations.set(sessionId, duration);
-            }
-          }
-        }
-      }
-      
-      // 2. Filtrer : bot UA/IP OU durée < 1.5s — toujours re-exécuter les détections
-      // runtime pour capter les bots enregistrés avant l'ajout de nouveaux patterns.
-      const sessionsToDelete = allSessions.filter((s) => {
-        const duration = sessionDurations.get(s.session_id) || 0;
-        if (duration < 1500) return true;
-        if (hasBotColumn && s.is_bot === true) return true;
-        if (isLikelyBot(s.user_agent)) return true;
-        if (isLikelyDatacenterIp(s.ip ?? null)) return true;
-        return false;
-      });
-      
-      const botSessionIds = sessionsToDelete.map((s) => s.session_id);
-      const botIds = sessionsToDelete.map((s) => s.id);
-      
-      if (botSessionIds.length === 0) {
-        return NextResponse.json({ ok: true, deleted: 0, bots: true, message: 'Aucun bot ou session courte (< 1.5s) trouvé.' });
-      }
-      const BATCH = 100;
-      for (let i = 0; i < botSessionIds.length; i += BATCH) {
-        const chunk = botSessionIds.slice(i, i + BATCH);
-        await supabaseAdmin.from('analytics_events').delete().in('session_id', chunk);
-      }
-      const { data: delData, error: delError } = await supabaseAdmin
-        .from('analytics_sessions')
-        .delete()
-        .in('id', botIds)
-        .select('id');
-      if (delError) {
-        console.error('analytics purge bots delete error', delError);
-        return NextResponse.json({ error: delError.message }, { status: 500 });
-      }
-      return NextResponse.json({ ok: true, deleted: delData.length, bots: true });
-    }
-
-    if (purgeHashes.length > 0) {
-      const sessionsRes = await supabaseAdmin
-        .from('analytics_sessions')
-        .select('id, session_id')
-        .in('hash', purgeHashes);
-      if (sessionsRes.error) {
-        console.error('analytics purge hashes fetch error', sessionsRes.error);
-        return NextResponse.json({ error: sessionsRes.error.message }, { status: 500 });
-      }
-      const sessionsToDelete = (sessionsRes.data || []) as { id: string; session_id: string }[];
-      const sessionIds = sessionsToDelete.map((s) => s.session_id);
-      const ids = sessionsToDelete.map((s) => s.id);
-      if (sessionIds.length === 0) {
-        return NextResponse.json({ ok: true, deleted: 0, message: 'Aucune session trouvée.' });
-      }
-      const BATCH = 100;
-      for (let i = 0; i < sessionIds.length; i += BATCH) {
-        const chunk = sessionIds.slice(i, i + BATCH);
-        await supabaseAdmin.from('analytics_events').delete().in('session_id', chunk);
-      }
-      const { data: delData, error: delError } = await supabaseAdmin
-        .from('analytics_sessions')
-        .delete()
-        .in('id', ids)
-        .select('id');
-      if (delError) {
-        console.error('analytics purge hashes delete error', delError);
-        return NextResponse.json({ error: delError.message }, { status: 500 });
-      }
-      return NextResponse.json({ ok: true, deleted: delData.length });
-    }
-
-    if (purgeIps.length > 0) {
-      const sessionsRes = await supabaseAdmin
-        .from('analytics_sessions')
-        .select('id, session_id')
-        .in('ip', purgeIps);
-      if (sessionsRes.error) {
-        console.error('analytics purge ips fetch error', sessionsRes.error);
-        return NextResponse.json({ error: sessionsRes.error.message }, { status: 500 });
-      }
-      const sessionsToDelete = (sessionsRes.data || []) as { id: string; session_id: string }[];
-      const sessionIds = sessionsToDelete.map((s) => s.session_id);
-      const ids = sessionsToDelete.map((s) => s.id);
-      if (sessionIds.length === 0) {
-        return NextResponse.json({ ok: true, deleted: 0, message: 'Aucune session trouvée.' });
-      }
-      const BATCH = 100;
-      for (let i = 0; i < sessionIds.length; i += BATCH) {
-        const chunk = sessionIds.slice(i, i + BATCH);
-        await supabaseAdmin.from('analytics_events').delete().in('session_id', chunk);
-      }
-      const { data: delData, error: delError } = await supabaseAdmin
-        .from('analytics_sessions')
-        .delete()
-        .in('id', ids)
-        .select('id');
-      if (delError) {
-        console.error('analytics purge ips delete error', delError);
-        return NextResponse.json({ error: delError.message }, { status: 500 });
-      }
-      return NextResponse.json({ ok: true, deleted: delData.length });
-    }
-
-    if (purgeAll) {
-      const sessionsRes = await supabaseAdmin
-        .from('analytics_sessions')
-        .select('id, session_id');
-      if (sessionsRes.error) {
-        console.error('analytics purge all fetch error', sessionsRes.error);
-        return NextResponse.json({ error: sessionsRes.error.message }, { status: 500 });
-      }
-      const sessionsToDelete = (sessionsRes.data || []) as { id: string; session_id: string }[];
-      const sessionIds = sessionsToDelete.map((s) => s.session_id);
-      const ids = sessionsToDelete.map((s) => s.id);
-      if (sessionIds.length === 0) {
-        return NextResponse.json({ ok: true, deleted: 0, message: 'Aucune session trouvée.' });
-      }
-      const BATCH = 100;
-      for (let i = 0; i < sessionIds.length; i += BATCH) {
-        const chunk = sessionIds.slice(i, i + BATCH);
-        await supabaseAdmin.from('analytics_events').delete().in('session_id', chunk);
-      }
-      const { data: delData, error: delError } = await supabaseAdmin
-        .from('analytics_sessions')
-        .delete()
-        .in('id', ids)
-        .select('id');
-      if (delError) {
-        console.error('analytics purge all delete error', delError);
-        return NextResponse.json({ error: delError.message }, { status: 500 });
-      }
-      return NextResponse.json({ ok: true, deleted: delData.length });
-    }
-
-    // Purge par défaut (3 mois)
-    const sessionsRes = await supabaseAdmin
-      .from('analytics_sessions')
-      .select('id, session_id, created_at')
-      .lt('created_at', new Date(Date.now() - RETENTION_MONTHS * 30 * 24 * 60 * 60 * 1000));
-    if (sessionsRes.error) {
-      console.error('analytics purge default fetch error', sessionsRes.error);
-      return NextResponse.json({ error: sessionsRes.error.message }, { status: 500 });
-    }
-    const sessionsToDelete = (sessionsRes.data || []) as { id: string; session_id: string; created_at: string }[];
-    const sessionIds = sessionsToDelete.map((s) => s.session_id);
-    const ids = sessionsToDelete.map((s) => s.id);
-    if (sessionIds.length === 0) {
-      return NextResponse.json({ ok: true, deleted: 0, message: 'Aucune session trouvée.' });
-    }
-    const BATCH = 100;
-    for (let i = 0; i < sessionIds.length; i += BATCH) {
-      const chunk = sessionIds.slice(i, i + BATCH);
-      await supabaseAdmin.from('analytics_events').delete().in('session_id', chunk);
-    }
-    const { data: delData, error: delError } = await supabaseAdmin
-      .from('analytics_sessions')
-      .delete()
-      .in('id', ids)
-      .select('id');
-    if (delError) {
-      console.error('analytics purge default delete error', delError);
-      return NextResponse.json({ error: delError.message }, { status: 500 });
-    }
-    return NextResponse.json({ ok: true, deleted: delData.length });
-  } catch (err: unknown) {
-    console.error('analytics purge error', err);
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : String(err) },
-      { status: 500 }
-    );
+  if (on('all')) return answer(purgeAll);
+  if (on('bots')) return answer(purgeBots);
+  if (params.has('olderThan')) {
+    if (params.get('olderThan') !== '1month') return NextResponse.json({ error: 'Durée inconnue' }, { status: 400 });
+    const lastMonth = addMonths(parisDay(new Date()).slice(0, 7), -1);
+    return answer(() => purgeBefore(supabaseAdmin, startOfDay(`${lastMonth}-01`).toISOString()));
   }
+
+  const raw = await req.text();
+  if (raw) {
+    // Une liste vide ou illisible ne doit jamais déclencher une autre purge
+    let hashes: string[] = [];
+    try {
+      const body = JSON.parse(raw);
+      hashes = [...strings(body?.hashes), ...hashedIpList(strings(body?.ips))];
+    } catch {
+      // traité juste après
+    }
+    if (!hashes.length) return NextResponse.json({ error: 'Aucun visiteur indiqué' }, { status: 400 });
+    return answer(() => purgeVisitors(hashes));
+  }
+  return answer(purgeOld);
 }

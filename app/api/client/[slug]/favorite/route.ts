@@ -32,7 +32,7 @@ export async function POST(req: Request, ctx: Ctx) {
       }
     }
     await db.from('client_gallery_favorites').upsert({ gallery_id: g.id, visitor_id: vid, photo_id: photoId });
-    await logEvent(g.id, 'favorite', { photo_id: photoId, visitor_id: vid });
+    if (!r.preview) await logEvent(g.id, 'favorite', { photo_id: photoId, visitor_id: vid });
   } else {
     await db.from('client_gallery_favorites').delete().eq('visitor_id', vid).eq('photo_id', photoId);
   }

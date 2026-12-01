@@ -4,7 +4,6 @@ import { confirmDialog } from '../admin/dialog';
 import React, { useState } from 'react';
 import { AdminModal } from '../admin';
 import { supabase } from '../../lib/supabase';
-import styles from './StatisticsModal.module.css';
 
 export default function MaintenanceModal({ onClose }: { onClose: () => void }) {
   const [purging, setPurging] = useState(false);
@@ -89,7 +88,7 @@ export default function MaintenanceModal({ onClose }: { onClose: () => void }) {
     const ok = await confirmDialog({
       title: 'Purger les sessions de robots ?',
       message:
-        'Sont concernées les sessions identifiées comme crawlers, celles de moins de 1,5 s et celles provenant d’IP de centres de données.',
+        'Seules les visites de robots reconnus (navigateur ou centre de données) seront supprimées. Les visites courtes sont gardées.',
       confirmLabel: 'Purger',
       tone: 'danger',
     });
@@ -113,7 +112,7 @@ export default function MaintenanceModal({ onClose }: { onClose: () => void }) {
         return;
       }
       const count = json?.deleted ?? 0;
-      setPurgeBotsResult(count === 0 ? 'Aucun bot / session courte trouvé.' : `${count} session(s) bot supprimée(s).`);
+      setPurgeBotsResult(count === 0 ? 'Aucun robot trouvé.' : `${count} session(s) bot supprimée(s).`);
     } catch (e: unknown) {
       setPurgeBotsResult(e instanceof Error ? e.message : String(e));
     } finally {
@@ -123,10 +122,10 @@ export default function MaintenanceModal({ onClose }: { onClose: () => void }) {
 
   const runPurge = async (all: boolean) => {
     const msg = all
-      ? 'Supprimer définitivement TOUTES les sessions et tous les événements analytics ?'
-      : 'Supprimer définitivement les sessions et événements de plus de 3 mois ?';
+      ? 'Le détail de TOUTES les visites sera supprimé définitivement. Les totaux anonymes des mois terminés sont conservés, mais ceux du mois en cours seront perdus.'
+      : 'Le détail des visites de plus de 3 mois sera supprimé définitivement. Les totaux mensuels anonymes sont conservés.';
     const ok = await confirmDialog({
-      title: 'Purger les données analytics ?',
+      title: 'Purger les statistiques ?',
       message: msg,
       confirmLabel: 'Purger',
       tone: 'danger',
@@ -169,7 +168,7 @@ export default function MaintenanceModal({ onClose }: { onClose: () => void }) {
     const ok = await confirmDialog({
       title: `Purger les données avant le ${label} ?`,
       message:
-        'Toutes les sessions et les événements antérieurs à cette date seront supprimés définitivement.',
+        'Le détail des visites avant cette date sera supprimé définitivement. Les totaux mensuels anonymes sont conservés.',
       confirmLabel: 'Purger',
       tone: 'danger',
     });
@@ -204,13 +203,13 @@ export default function MaintenanceModal({ onClose }: { onClose: () => void }) {
   return (
     <AdminModal
       title="Maintenance"
-      subtitle="Purge des données analytics et diagnostics."
+      subtitle="Suppression des données de statistiques."
       size="md"
       onClose={onClose}
       footer={null}
     >
           <p style={{ fontSize: 14, color: '#475569', marginBottom: 16, lineHeight: 1.5 }}>
-            Supprimer les sessions et événements analytics pour libérer de l&apos;espace. Les événements sont supprimés en CASCADE avec les sessions.
+            Chaque nuit, si la tâche automatique est configurée dans Vercel (CRON_SECRET), le détail des visites de plus de 3 mois est supprimé. Avant une suppression par date, les totaux anonymes des mois terminés sont enregistrés et restent visibles dans les statistiques.
           </p>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
@@ -245,7 +244,7 @@ export default function MaintenanceModal({ onClose }: { onClose: () => void }) {
                 }}
                 title="Supprimer tout ce qui date d'avant le 1er du mois dernier (ex. le 5 fév. → avant le 1er janv.)"
               >
-                {purgingOlderThan1Month ? 'Purge en cours…' : 'Purger les données de +1 mois'}
+                {purgingOlderThan1Month ? 'Purge en cours…' : 'Purger avant le mois dernier'}
               </button>
               <button
                 type="button"
@@ -272,7 +271,7 @@ export default function MaintenanceModal({ onClose }: { onClose: () => void }) {
 
             <div style={{ borderTop: '1px solid #e5e7eb', paddingTop: 16, marginTop: 8 }}>
               <p style={{ fontSize: 14, color: '#475569', marginBottom: 12, lineHeight: 1.5 }}>
-                Supprimer définitivement toutes les sessions identifiées comme crawlers/bots (User-Agent suspect, IP datacenter ou durée &lt; 1.5s).
+                Supprimer définitivement les visites de robots reconnus. Les visites simplement courtes sont gardées.
               </p>
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
                 <button
@@ -366,13 +365,6 @@ export default function MaintenanceModal({ onClose }: { onClose: () => void }) {
               </div>
             </div>
 
-            <details style={{ fontSize: 12, color: '#64748b' }}>
-              <summary style={{ cursor: 'pointer' }}>SQL manuel (purge totale)</summary>
-              <pre style={{ marginTop: 8, padding: 12, background: '#f1f5f9', borderRadius: 8, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-{`-- Supprime toutes les sessions (les événements sont supprimés en CASCADE)
-DELETE FROM public.analytics_sessions;`}
-              </pre>
-            </details>
           </div>
     </AdminModal>
   );

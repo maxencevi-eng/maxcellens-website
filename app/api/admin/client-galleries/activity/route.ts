@@ -1,9 +1,8 @@
 import { NextResponse } from 'next/server';
+import { readAll } from '@/lib/analyticsStats';
 import { db, guardAdmin, jsonError } from '@/lib/clientGalleries/db';
 
 export const dynamic = 'force-dynamic';
-
-const TYPES = ['view', 'unlock', 'unlock_fail', 'download_photo', 'download_zip', 'favorite', 'comment', 'review_submitted'] as const;
 
 /**
  * GET /api/admin/client-galleries/activity?days=30&type=&gallery=&limit=300
@@ -22,27 +21,14 @@ export async function GET(req: Request) {
   const limit = Math.max(20, Math.min(1000, Number(url.searchParams.get('limit') ?? 300) || 300));
   const since = days ? new Date(Date.now() - days * 86400000).toISOString() : null;
 
-  // Compteurs exacts par type (requêtes « head » : aucun transfert de lignes)
-  const countFor = async (t: string) => {
-    let q = db.from('client_gallery_events').select('id', { count: 'exact', head: true }).eq('type', t);
-    if (since) q = q.gte('created_at', since);
-    if (galleryId) q = q.eq('gallery_id', galleryId);
-    const { count } = await q;
-    return [t, count || 0] as const;
-  };
-
-  // Téléchargements globaux depuis un dossier partagé (inclus dans download_zip)
-  const countFolder = async () => {
-    let q = db
-      .from('client_gallery_events')
-      .select('id', { count: 'exact', head: true })
-      .eq('type', 'download_zip')
-      .eq('meta->>scope', 'folder');
-    if (since) q = q.gte('created_at', since);
-    if (galleryId) q = q.eq('gallery_id', galleryId);
-    const { count } = await q;
-    return ['download_folder', count || 0] as const;
-  };
+  // Toute la période, page par page : les totaux ne dépendent ni de la longueur du journal affiché, ni du type choisi
+  const readPeriod = () =>
+    readAll<{ gallery_id: string; type: string; scope: string | null }>((from, to) => {
+      let q = db.from('client_gallery_events').select('gallery_id, type, scope:meta->>scope').order('id').range(from, to);
+      if (since) q = q.gte('created_at', since);
+      if (galleryId) q = q.eq('gallery_id', galleryId);
+      return q;
+    }).catch((e: Error) => e);
 
   let evQ = db
     .from('client_gallery_events')
@@ -56,8 +42,8 @@ export async function GET(req: Request) {
   else if (type === 'review') evQ = evQ.in('type', ['comment', 'review_submitted']);
   else if (type) evQ = evQ.eq('type', type);
 
-  const [countsArr, evRes, never] = await Promise.all([
-    Promise.all([...TYPES.map(countFor), countFolder()]),
+  const [period, evRes, never] = await Promise.all([
+    readPeriod(),
     evQ,
     db
       .from('client_galleries')
@@ -68,6 +54,7 @@ export async function GET(req: Request) {
       .order('published_at', { ascending: false })
       .limit(100),
   ]);
+  if (period instanceof Error) return jsonError(period.message, 500);
   if (evRes.error) return jsonError(evRes.error.message, 500);
   const events = evRes.data || [];
 
@@ -81,20 +68,24 @@ export async function GET(req: Request) {
   const fileName = new Map((photos.data || []).map((p: any) => [p.id, p.filename]));
   const visitor = new Map((visitors.data || []).map((v: any) => [v.id, v]));
 
-  // Galeries les plus actives sur la période (à partir du journal chargé)
+  // Compteurs et galeries les plus actives, sur toute la période
+  const counts: Record<string, number> = {};
   const perGallery = new Map<string, { views: number; downloads: number; favorites: number }>();
-  for (const e of events as any[]) {
+  for (const e of period) {
+    counts[e.type] = (counts[e.type] || 0) + 1;
+    // Téléchargements depuis un dossier partagé (inclus dans download_zip)
+    if (e.type === 'download_zip' && e.scope === 'folder') counts.download_folder = (counts.download_folder || 0) + 1;
     const c = perGallery.get(e.gallery_id) || { views: 0, downloads: 0, favorites: 0 };
     if (e.type === 'view') c.views++;
     // Le téléchargement global du dossier partagé ne compte pas pour la galerie
-    if ((e.type === 'download_photo' || e.type === 'download_zip') && e.meta?.scope !== 'folder') c.downloads++;
+    if ((e.type === 'download_photo' || e.type === 'download_zip') && e.scope !== 'folder') c.downloads++;
     if (e.type === 'favorite') c.favorites++;
     perGallery.set(e.gallery_id, c);
   }
 
   return NextResponse.json({
     days,
-    counts: Object.fromEntries(countsArr),
+    counts,
     events: events.map((e: any) => ({
       ...e,
       filename: e.photo_id ? fileName.get(e.photo_id) || null : null,

@@ -13,8 +13,7 @@ const BOT_UA_PATTERNS = [
   /\bduckduckbot\b/i,
   /\bfacebookexternalhit\b/i,
   /\bfacebot\b/i,
-  /FB_IAB\/FB4A\b/i,       // Facebook In-App Browser (crawler Meta)
-  /\bFBJSBridge\b/i,        // Facebook JS Bridge
+  /\bmeta-external(agent|fetcher)\b/i,
   /\btwitterbot\b/i,
   /\blinkedinbot\b/i,
   /\bwhatsapp\b/i,
@@ -30,7 +29,7 @@ const BOT_UA_PATTERNS = [
   /\bccbot\b/i,
   /\bcoveragebot\b/i,
   /\bdatanyze\b/i,
-  /\bheadless\b/i,
+  /headless/i,
   /\bphantom\b/i,
   /\bselenium\b/i,
   /\bpuppeteer\b/i,

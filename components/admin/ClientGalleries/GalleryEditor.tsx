@@ -1370,7 +1370,7 @@ const EVENT_LABEL: Record<string, string> = {
   view: 'Visite',
   unlock: 'Accès ouvert',
   unlock_fail: 'Mot de passe erroné',
-  download_photo: 'Téléchargement',
+  download_photo: 'Téléchargement lancé',
   download_zip: 'Téléchargement ZIP',
   favorite: 'Favori',
   comment: 'Commentaire (review)',
@@ -1469,6 +1469,7 @@ function ActivityTab({ g, toast }: { g: AdminGallery; toast: (m: string) => void
                 <span>
                   <b>{e.type === 'download_zip' && e.meta?.scope === 'folder' ? 'Téléchargement via le dossier partagé' : EVENT_LABEL[e.type] || e.type}</b>
                   {e.type === 'download_zip' && e.meta?.scope === 'folder' ? ' · téléchargement global du dossier, non compté pour la galerie' : ''}
+                  {e.type === 'download_zip' && !e.meta?.ticket ? ' · demandé, fin non vérifiée (ancien suivi)' : ''}
                   {e.filename ? ` · ${e.filename}` : ''}
                   {e.meta?.count ? ` · ${e.meta.count} fichier(s)` : ''}
                   {e.meta?.size ? ` · ${e.meta.size === 'original' ? 'HD' : 'web'}` : ''}

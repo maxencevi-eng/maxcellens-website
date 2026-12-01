@@ -30,6 +30,8 @@ export type HomeIntroData = {
   reelImages?: { url: string; path?: string }[];
   /** false : la bobine n'utilise que l'image principale et reelImages. */
   reelAuto?: boolean;
+  /** Vitesse de défilement de la bobine, en % (25 à 300 ; 100 = normale ; 0 = immobile). */
+  reelSpeed?: number;
   /** HTML de description (colonne basse gauche). */
   html?: string;
   /** HTML de la liste de services (colonne basse droite, alignée à droite). */

@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { ArrowRight, Check, Loader2 } from 'lucide-react';
+import { trackContactForm } from '../../lib/analyticsClient';
 import styles from './ContactForm.module.css';
 
 const TYPES = ['Vidéo commerciale', 'Événement', 'Corporate / institutionnel', 'Portrait', 'Cadreur / tournage', 'Bureau à la carte', 'Autre'];
@@ -28,6 +29,7 @@ export default function ContactForm() {
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || "L'envoi a échoué.");
+      trackContactForm();
       setStatus('sent');
       form.reset();
       setType('');

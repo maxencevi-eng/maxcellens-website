@@ -32,11 +32,11 @@ export async function POST(req: Request, ctx: Ctx) {
 
   const body = await req.json().catch(() => ({}));
   if (!samePassword(String(body.password || ''), decrypt(g.password_enc))) {
-    await logEvent(g.id, 'unlock_fail', { ip_hash: ip });
+    if (!r.preview) await logEvent(g.id, 'unlock_fail', { ip_hash: ip });
     return NextResponse.json({ error: 'Mot de passe incorrect' }, { status: 401 });
   }
 
-  await logEvent(g.id, 'unlock', { ip_hash: ip });
+  if (!r.preview) await logEvent(g.id, 'unlock', { ip_hash: ip });
   const res = NextResponse.json({ ok: true });
   res.cookies.set(accessCookieName(g.id), makeAccessCookie(g.id, g.access_version), cookieOptions);
   return res;

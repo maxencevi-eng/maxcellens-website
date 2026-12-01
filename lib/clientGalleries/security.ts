@@ -130,6 +130,30 @@ export function readVisitorCookie(value: string | undefined, galleryId: string):
   }
 }
 
+/* Ticket de ZIP : remis avec les liens, rendu par le navigateur quand le ZIP est terminé. */
+export type DownloadTicket = {
+  id: string;
+  exp: number;
+  entries: { gallery_id: string; visitor_id: string | null; meta: Record<string, unknown> }[];
+};
+
+export function makeDownloadTicket(entries: DownloadTicket['entries']): string {
+  const ticket: DownloadTicket = { id: crypto.randomUUID(), exp: Math.floor(Date.now() / 1000) + 86400, entries };
+  const body = Buffer.from(JSON.stringify(ticket)).toString('base64url');
+  return `${body}.${sign(body, 'download')}`;
+}
+export function readDownloadTicket(value: unknown): DownloadTicket | null {
+  if (typeof value !== 'string') return null;
+  const [body, s] = value.split('.');
+  if (!body || !s || !safeEq(s, sign(body, 'download'))) return null;
+  try {
+    const ticket = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as DownloadTicket;
+    return ticket.exp > Date.now() / 1000 && ticket.entries.length ? ticket : null;
+  } catch {
+    return null;
+  }
+}
+
 export function ipHash(req: Request): string {
   const ip =
     req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||

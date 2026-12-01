@@ -1,54 +1,256 @@
-/* Overlay */
-.overlay {
-  padding: 16px;
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--adm-space-3);
+  margin-bottom: var(--adm-space-5);
 }
 
-/* Modal box: largeur par défaut */
-.modalBox {
-  /* maxWidth/width gérés en inline pour desktop */
+.filters > * {
+  flex: 0 1 220px;
 }
 
-/* Contenu */
-.contentPadding {
-  padding: 1rem 1.25rem;
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--adm-space-5);
+  min-width: 0;
+}
+
+.refreshing {
+  opacity: 0.55;
+}
+
+/* ── Chiffres principaux ───────────────────────────────────────────────── */
+
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--adm-space-3);
+}
+
+.kpi {
+  display: flex;
+  flex-direction: column;
+  gap: var(--adm-space-1);
+  padding: var(--adm-space-4);
+  background: var(--adm-surface-sunken);
+  border: 1px solid var(--adm-border);
+  border-radius: var(--adm-radius);
+}
+
+.kpiLabel {
+  font-size: var(--adm-text-sm);
+  font-weight: 600;
+  color: var(--adm-ink-soft);
+}
+
+.kpiValue {
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--adm-ink);
+}
+
+.kpiChange {
+  font-size: var(--adm-text-sm);
+  font-weight: 600;
+  color: var(--adm-ink);
+}
+
+.kpiHint {
+  margin-top: auto;
+  padding-top: var(--adm-space-1);
+  font-size: var(--adm-text-sm);
+  line-height: 1.4;
+  color: var(--adm-ink-soft);
+}
+
+.note,
+.muted {
+  font-size: var(--adm-text-sm);
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--adm-ink-soft);
+}
+
+.note {
+  margin: var(--adm-space-2) 0 0;
+}
+
+/* ── Graphique ─────────────────────────────────────────────────────────── */
+
+.title {
+  margin: 0 0 var(--adm-space-3);
+  font-size: var(--adm-text-lg);
+  font-weight: 600;
+  color: var(--adm-ink);
+}
+
+.chart {
+  height: 280px;
+  margin-bottom: var(--adm-space-3);
+}
+
+.legend {
+  font-size: var(--adm-text-sm);
+  color: var(--adm-ink-soft);
+}
+
+/* ── Tableaux ──────────────────────────────────────────────────────────── */
+
+.panel {
+  margin-top: var(--adm-space-3);
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--adm-space-4);
+  align-items: start;
+}
+
+.columns > * {
+  min-width: 0;
+}
+
+.tableWrap {
+  overflow-x: auto;
+  border: 1px solid var(--adm-border);
+  border-radius: var(--adm-radius-sm);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--adm-text-base);
+  color: var(--adm-ink);
+}
+
+.table th,
+.table td {
+  padding: var(--adm-space-2) var(--adm-space-3);
+  text-align: left;
+  vertical-align: top;
+}
+
+.table th {
+  font-size: var(--adm-text-sm);
+  font-weight: 600;
+  color: var(--adm-ink-soft);
+  background: var(--adm-surface-sunken);
+}
+
+.table tbody tr {
+  border-top: 1px solid var(--adm-border);
+}
+
+.table .numeric {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.main,
+.sub {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.sub {
+  font-size: var(--adm-text-sm);
+  color: var(--adm-ink-soft);
+}
+
+.tag {
+  display: inline-block;
+  margin-left: var(--adm-space-2);
+  padding: 1px var(--adm-space-2);
+  font-size: var(--adm-text-xs);
+  color: var(--adm-ink-soft);
+  background: var(--adm-surface-active);
+  border-radius: var(--adm-radius-pill);
+}
+
+.more {
+  margin-top: var(--adm-space-2);
+}
+
+/* ── Parties repliées ──────────────────────────────────────────────────── */
+
+.fold {
+  border-top: 1px solid var(--adm-border);
+  padding-top: var(--adm-space-3);
+}
+
+.fold > summary {
+  font-size: var(--adm-text-md);
+  font-weight: 600;
+  color: var(--adm-ink);
+  cursor: pointer;
+}
+
+.fold[open] > summary {
+  margin-bottom: var(--adm-space-4);
+}
+
+.details {
+  display: grid;
+  gap: var(--adm-space-3);
+  margin: 0;
+  font-size: var(--adm-text-base);
+  color: var(--adm-ink);
+}
+
+.details dt {
+  font-size: var(--adm-text-sm);
+  color: var(--adm-ink-soft);
+}
+
+.details dd {
+  margin: 0;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--adm-space-2);
+}
+
+.visitor summary {
+  cursor: pointer;
+}
+
+.visitor p {
+  max-width: 320px;
+  margin: var(--adm-space-1) 0 0;
+  font-size: var(--adm-text-sm);
+  overflow-wrap: anywhere;
+  color: var(--adm-ink-soft);
 }
 
 @media (max-width: 768px) {
-  .overlay {
-    padding: 12px;
-    align-items: flex-start;
-    padding-top: 24px;
+  .kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  /* Modal plus compact, centré, ressemble au bureau */
-  .modalBox {
-    width: 100% !important;
-    max-width: min(94%, 480px) !important;
-    margin: 0 auto;
-    max-height: 85vh;
-  }
-
-  /* KPIs en 2x2 sur mobile */
-  .kpiGrid {
-    grid-template-columns: repeat(2, 1fr) !important;
-    gap: 12px;
+  .kpi {
+    padding: var(--adm-space-3);
   }
 
   .kpiValue {
-    font-size: 22px !important;
+    font-size: 26px;
   }
 
-  /* Titres de section plus compacts */
-  .sectionTitle {
-    font-size: 15px !important;
+  .columns {
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .contentPadding {
-    padding: 0.75rem 1rem !important;
+  .filters > * {
+    flex: 1 1 140px;
   }
 
-  .geoGrid {
-    grid-template-columns: 1fr !important;
-    gap: 16px;
+  .chart {
+    height: 220px;
   }
 }

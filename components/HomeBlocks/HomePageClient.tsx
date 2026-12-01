@@ -474,6 +474,11 @@ export default function HomePageClient({ initialSettings, renderOnly, initialBlo
     // De 2 à 3 images : on les répète pour remplir les deux colonnes animées.
     const reel = unique.length >= 2 && unique.length < 4 ? [...unique, ...unique] : unique;
     const columns = reel.length >= 4 ? [reel.filter((_, i) => i % 2 === 0), reel.filter((_, i) => i % 2 === 1)] : null;
+    const reelSpeed = Number(iv.reelSpeed ?? 100);
+    const reelStyle = (count: number): React.CSSProperties =>
+      reelSpeed > 0
+        ? { animationDuration: `${(Math.max(24, count * 7) * 100) / reelSpeed}s` }
+        : { animation: 'none' };
     const onPointerMove = (e: React.PointerEvent<HTMLElement>) => {
       const r = e.currentTarget.getBoundingClientRect();
       e.currentTarget.style.setProperty('--mx', `${((e.clientX - r.left) / r.width) * 100}%`);
@@ -519,7 +524,7 @@ export default function HomePageClient({ initialSettings, renderOnly, initialBlo
                 <div className={styles.reel}>
                   {columns.map((col, c) => (
                     <div key={c} className={`${styles.reelCol}${c === 1 ? ` ${styles.reelColReverse}` : ''}`}>
-                      <div className={styles.reelTrack} style={{ animationDuration: `${Math.max(24, col.length * 7)}s` }}>
+                      <div className={styles.reelTrack} style={reelStyle(col.length)}>
                         {[...col, ...col].map((src, i) => (
                           <div key={i} className={styles.reelItem} aria-hidden={i >= col.length ? true : undefined}>
                             <Image src={src} alt={i < col.length ? "Maxcellens en tournage photo et vidéo" : ""} fill sizes="(max-width: 767px) 50vw, 22vw" className={styles.mediaImg} priority={c === 0 && i < 2} />

@@ -26,6 +26,7 @@ import {
 import ClientShell from './ClientShell';
 import Brand from './Brand';
 import styles from './ClientGallery.module.css';
+import { confirmDownload } from '../../lib/clientGalleries/confirmDownload';
 
 type Props = {
   slug: string;
@@ -311,10 +312,10 @@ export default function ClientGallery(rawProps: Props) {
       window.location.href = j.files[0].url;
       return;
     }
-    await runZip(j.files, writable);
+    await runZip(j.files, writable, j.ticket);
   }
 
-  async function runZip(list: { name: string; url: string; size: number | null }[], writable: any) {
+  async function runZip(list: { name: string; url: string; size: number | null }[], writable: any, ticket?: string) {
     const total = list.length;
     const totalBytes = list.reduce((a, f) => a + (f.size || 0), 0);
     if (!writable && totalBytes > 1.8e9) {
@@ -352,6 +353,7 @@ export default function ClientGallery(rawProps: Props) {
         a.remove();
         setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
       }
+      void confirmDownload(ticket);
       setZip({ done: total, total, label: 'Terminé' });
       setTimeout(() => setZip(null), 2500);
     } catch (e: any) {

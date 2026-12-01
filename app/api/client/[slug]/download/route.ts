@@ -2,12 +2,30 @@ import { NextResponse } from 'next/server';
 import { bump, db, logEvent } from '@/lib/clientGalleries/db';
 import { guardPublic, visitorId } from '@/lib/clientGalleries/public';
 import { attachmentUrl, objectKey, presign, r2Configured } from '@/lib/clientGalleries/r2';
-import { decrypt, ipHash } from '@/lib/clientGalleries/security';
+import { decrypt, ipHash, makeDownloadTicket } from '@/lib/clientGalleries/security';
 import { normalizeDownload } from '@/lib/clientGalleries/types';
 
 export const dynamic = 'force-dynamic';
 
 type Ctx = { params: Promise<{ slug: string }> };
+
+/** Double-clic : le même fichier redemandé aussitôt n'est inscrit qu'une fois. */
+const REPEAT_MS = 10_000;
+
+async function justDownloaded(galleryId: string, photoId: string, ip: string, size: string): Promise<boolean> {
+  const { data, error } = await db
+    .from('client_gallery_events')
+    .select('id')
+    .eq('gallery_id', galleryId)
+    .eq('type', 'download_photo')
+    .eq('photo_id', photoId)
+    .eq('ip_hash', ip)
+    .eq('meta->>size', size)
+    .gte('created_at', new Date(Date.now() - REPEAT_MS).toISOString())
+    .limit(1);
+  // En cas de doute, on inscrit le téléchargement plutôt que de le perdre
+  return !error && !!data?.length;
+}
 
 function baseName(filename: string) {
   return filename.replace(/\.[^.]+$/, '');
@@ -81,17 +99,23 @@ export async function POST(req: Request, ctx: Ctx) {
     };
   });
 
-  const vid = visitorId(g, cookies);
   // L'aperçu admin ne fausse pas les statistiques du client
-  if (!r.preview) await Promise.all([
-    logEvent(g.id, scope === 'photo' ? 'download_photo' : 'download_zip', {
-      photo_id: scope === 'photo' ? files[0].id : null,
-      visitor_id: vid,
-      ip_hash: ipHash(req),
-      meta: { scope, size, count: files.length, setId: body.setId || null },
-    }),
-    bump(g.id, 0, 1),
-  ]);
+  if (r.preview) return NextResponse.json({ files });
 
+  const vid = visitorId(g, cookies);
+  const meta = { scope, size, count: files.length, setId: body.setId || null };
+  // ZIP : créé par le navigateur, il n'est inscrit qu'une fois terminé (/api/galeries/telechargement-termine)
+  if (scope !== 'photo') {
+    return NextResponse.json({ files, ticket: makeDownloadTicket([{ gallery_id: g.id, visitor_id: vid, meta }]) });
+  }
+
+  // Fichier seul : le navigateur le reçoit directement de R2, on inscrit donc le lancement
+  const ip = ipHash(req);
+  if (!(await justDownloaded(g.id, files[0].id, ip, size))) {
+    await Promise.all([
+      logEvent(g.id, 'download_photo', { photo_id: files[0].id, visitor_id: vid, ip_hash: ip, meta }),
+      bump(g.id, 0, 1),
+    ]);
+  }
   return NextResponse.json({ files });
 }

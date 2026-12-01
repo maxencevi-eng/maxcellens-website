@@ -32,7 +32,7 @@ const TYPE_LABEL: Record<string, string> = {
   view: 'Visite',
   unlock: 'Accès ouvert',
   unlock_fail: 'Mot de passe erroné',
-  download_photo: 'Téléchargement',
+  download_photo: 'Téléchargement lancé',
   download_zip: 'Téléchargement ZIP',
   favorite: 'Favori',
   comment: 'Commentaire',
@@ -64,6 +64,8 @@ function detail(e: Ev) {
     if (m.scope === 'set') bits.push('une section');
     if (m.scope === 'favorites') bits.push('favoris');
   }
+  // Avant ce suivi, un ZIP était inscrit dès sa demande, même annulé ensuite
+  if (e.type === 'download_zip' && !m.ticket) bits.push('demandé, fin non vérifiée (ancien suivi)');
   if (m.size) bits.push(m.size === 'original' ? 'HD' : 'web');
   if (m.via === 'magic') bits.push('lien magique');
   return bits.join(' · ');

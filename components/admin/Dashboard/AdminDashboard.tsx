@@ -74,11 +74,8 @@ export default function AdminDashboard({ title }: { title: string }) {
         });
         if (!r.ok) return;
         const j = await r.json();
-        if (mounted && j?.kpis) {
-          setKpis({
-            visitors: j.kpis.uniqueVisitors ?? 0,
-            views: j.kpis.totalViews ?? 0,
-          });
+        if (mounted && j?.totals) {
+          setKpis({ visitors: j.totals.visitors ?? 0, views: j.totals.views ?? 0 });
         }
       } catch (_) {
         // Les statistiques ne sont pas critiques : le tableau de bord reste utile

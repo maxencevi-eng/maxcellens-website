@@ -23,7 +23,7 @@ const defaultSections = [
       "Maxcellens collecte uniquement les données nécessaires à son activité :",
       "<strong>Formulaire de contact</strong> : nom, adresse e-mail, téléphone (facultatif), type de projet et message. Ces informations sont transmises par e-mail à Maxcellens pour répondre à votre demande ; elles ne sont ni revendues ni utilisées à des fins publicitaires.",
       "<strong>Galeries clients</strong> : les galeries sont privées et servent uniquement à livrer les photos et vidéos d'une prestation. Elles ne sont accessibles que par lien personnel (et, le cas échéant, mot de passe). Peuvent y être enregistrés : le nom et l'adresse e-mail saisis à l'ouverture lorsque la galerie le demande, les photos mises en favoris, les commentaires laissés sur les photos et l'historique des consultations et téléchargements. Une empreinte chiffrée et non réversible de l'adresse IP sert uniquement à bloquer les tentatives d'accès abusives.",
-      "<strong>Statistiques de visite</strong> : un outil de mesure interne (sans Google Analytics ni service publicitaire) enregistre les pages consultées, la durée de visite, la provenance et le type d'appareil. L'adresse IP est conservée uniquement pour exclure les robots et les visites internes : elle n'est visible que par l'administrateur du site, et n'est jamais publiée ni transmise à des tiers.",
+      "<strong>Statistiques de visite</strong> : un outil de mesure interne (sans Google Analytics ni service publicitaire) enregistre les pages consultées, les clics, l'envoi du formulaire de contact (sans son contenu), la durée de visite, la provenance, la localisation approximative et le type d'appareil. L'adresse IP est conservée uniquement pour exclure les robots et les visites internes : elle n'est visible que par l'administrateur du site, et n'est jamais publiée ni transmise à des tiers.",
       "<strong>Contenus tiers</strong> : certaines pages intègrent des vidéos (YouTube, Vimeo) ou une carte (OpenStreetMap). Leur affichage transmet votre adresse IP à ces services, selon leurs propres politiques de confidentialité.",
     ],
   },
@@ -59,7 +59,7 @@ const defaultSections = [
     content: [
       "<strong>Demandes de contact</strong> : conservées le temps nécessaire au traitement de votre demande, puis 3 ans au maximum après le dernier échange.",
       "<strong>Galeries clients</strong> : accessibles pendant la période de livraison indiquée lors de leur envoi ; à son terme, la galerie, ses fichiers et les données associées (favoris, commentaires, historique) sont supprimés.",
-      "<strong>Statistiques de visite</strong> : 3 mois, puis suppression automatique.",
+      "<strong>Statistiques de visite</strong> : 3 mois, puis suppression automatique. Seuls des totaux mensuels anonymes (nombre de visiteurs, de visites, de pages vues, de clics et de prises de contact) sont conservés ensuite.",
     ],
   },
   {

@@ -37,8 +37,8 @@ const SOURCE_COLORS: Record<string, string> = {
   YouTube: '#ff0000',
   TikTok: '#000',
   LinkedIn: '#0a66c2',
-  'Twitter/X': '#000',
-  Direct: '#2d6b5f',
+  'Twitter / X': '#000',
+  'Accès direct ou inconnu': '#2d6b5f',
 };
 
 function BarChart({ data }: { data: DayData[] }) {
@@ -176,11 +176,11 @@ export default function ViewStatsModal({ onClose }: Props) {
                 </div>
                 <div className={styles.kpiCard}>
                   <span className={styles.kpiValue}>{stats.uniqueVisitors.toLocaleString('fr-FR')}</span>
-                  <span className={styles.kpiLabel}>Visiteurs uniques</span>
+                  <span className={styles.kpiLabel}>Visiteurs (estimation)</span>
                 </div>
                 <div className={styles.kpiCard}>
                   <span className={styles.kpiValue}>{stats.directVisits.toLocaleString('fr-FR')}</span>
-                  <span className={styles.kpiLabel}>Accès directs</span>
+                  <span className={styles.kpiLabel}>Accès directs ou inconnus</span>
                 </div>
               </div>
 
@@ -223,7 +223,7 @@ export default function ViewStatsModal({ onClose }: Props) {
                     <span>IP / Identifiant</span>
                     <span>Localisation</span>
                     <span>Source</span>
-                    <span>Vues</span>
+                    <span>Visites</span>
                     <span>Dernière visite</span>
                   </div>
                   {stats.visitors.map((v, i) => {

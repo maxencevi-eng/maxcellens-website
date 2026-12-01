@@ -1,153 +1,127 @@
 /**
- * Client-side analytics: session_id, device/os/browser detection, send to /api/analytics/collect.
- * Non-blocking: uses sendBeacon for leave events.
+ * Mesure d'audience côté navigateur : envoie les événements à /api/analytics/collect.
+ * Rien ne part pour un admin connecté, une page privée, un site local ou un
+ * navigateur piloté par un programme.
  */
+import { HUMAN_EVENT, LEAVE_EVENT, isPublicPath } from './analyticsShared';
 
 const SESSION_KEY = 'analytics_session_id';
-const PAGE_ENTER_KEY = 'analytics_page_enter';
+const ACTIVITY_KEY = 'analytics_last_activity';
+/** Après ce temps sans activité, la page suivante ouvre une nouvelle visite. */
+const VISIT_TIMEOUT_MS = 30 * 60 * 1000;
 
-function getOrCreateSessionId(): string {
-  if (typeof window === 'undefined') return '';
+let allowed = false;
+let sessionId = '';
+let humanSentFor = '';
+
+/** Appelé dès que l'état de connexion est connu ou change. */
+export function setTrackingAllowed(value: boolean) {
+  allowed = value;
+}
+
+function canTrack(path: string): boolean {
+  if (!allowed || typeof window === 'undefined' || navigator.webdriver) return false;
+  const host = window.location.hostname;
+  if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.vercel.app')) return false;
+  return isPublicPath(path);
+}
+
+const newId = () => `s_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
+
+/** Seule une page ouverte peut commencer une nouvelle visite. */
+function currentSession(opensPage: boolean): string {
   try {
-    let sid = sessionStorage.getItem(SESSION_KEY);
-    if (!sid) {
-      sid = `s_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;
-      sessionStorage.setItem(SESSION_KEY, sid);
-    }
-    return sid;
+    const now = Date.now();
+    if (!sessionId) sessionId = sessionStorage.getItem(SESSION_KEY) || '';
+    const last = Number(sessionStorage.getItem(ACTIVITY_KEY)) || 0;
+    if (!sessionId || (opensPage && last > 0 && now - last > VISIT_TIMEOUT_MS)) sessionId = newId();
+    sessionStorage.setItem(SESSION_KEY, sessionId);
+    sessionStorage.setItem(ACTIVITY_KEY, String(now));
   } catch {
-    return '';
+    // Stockage bloqué : la visite dure le temps de la page
+    if (!sessionId) sessionId = newId();
   }
+  return sessionId;
 }
 
-function getDevice(): string {
-  if (typeof navigator === 'undefined') return 'unknown';
-  const ua = navigator.userAgent;
-  if (/tablet|ipad/i.test(ua)) return 'tablet';
-  if (/mobile|android|iphone|ipod/i.test(ua)) return 'mobile';
-  return 'desktop';
+/** iPadOS se présente comme un Mac, mais un Mac n'a pas d'écran tactile. */
+const isIpad = (ua: string) => /ipad/i.test(ua) || (/macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+
+function getDevice(ua: string): string {
+  if (isIpad(ua) || /tablet/i.test(ua) || (/android/i.test(ua) && !/mobile/i.test(ua))) return 'tablet';
+  return /mobile|iphone|ipod/i.test(ua) ? 'mobile' : 'desktop';
 }
 
-function getOs(): string {
-  if (typeof navigator === 'undefined') return 'unknown';
-  const ua = navigator.userAgent;
-  if (/win/i.test(ua)) return 'Windows';
-  if (/mac/i.test(ua)) return 'Mac';
-  if (/linux/i.test(ua)) return 'Linux';
+/** Android se dit aussi « Linux » et l'iPhone « like Mac OS X » : ils passent en premier. */
+function getOs(ua: string): string {
   if (/android/i.test(ua)) return 'Android';
-  if (/iphone|ipad|ipod/i.test(ua)) return 'iOS';
-  return 'unknown';
+  if (/iphone|ipod/i.test(ua) || isIpad(ua)) return 'iOS';
+  if (/windows/i.test(ua)) return 'Windows';
+  if (/mac os|macintosh/i.test(ua)) return 'Mac';
+  return /linux|cros/i.test(ua) ? 'Linux' : 'unknown';
 }
 
-function getBrowser(): string {
-  if (typeof navigator === 'undefined') return 'unknown';
+function getBrowser(ua: string): string {
+  if (/edg(e|a|ios)?\//i.test(ua)) return 'Edge';
+  if (/samsungbrowser/i.test(ua)) return 'Samsung Internet';
+  if (/firefox|fxios/i.test(ua)) return 'Firefox';
+  if (/chrome|crios/i.test(ua)) return 'Chrome';
+  return /safari/i.test(ua) ? 'Safari' : 'unknown';
+}
+
+type Details = { element_id?: string; duration?: number; referrer?: string };
+
+function send(event_type: 'pageview' | 'click' | 'custom', path: string, details: Details = {}, beacon = false) {
+  if (!canTrack(path)) return;
   const ua = navigator.userAgent;
-  let name = 'unknown';
-  if (/edg/i.test(ua)) name = 'Edge';
-  else if (/chrome/i.test(ua)) name = 'Chrome';
-  else if (/firefox/i.test(ua)) name = 'Firefox';
-  else if (/safari/i.test(ua) && !/chrome/i.test(ua)) name = 'Safari';
-  return name;
-}
-
-export function getSessionPayload() {
-  return {
-    session_id: getOrCreateSessionId(),
-    session: { device: getDevice(), os: getOs(), browser: getBrowser() },
-  };
-}
-
-export function sendToCollect(payload: Record<string, unknown>, useBeacon = false) {
+  const body = JSON.stringify({
+    session_id: currentSession(event_type === 'pageview'),
+    session: { device: getDevice(ua), os: getOs(ua), browser: getBrowser(ua) },
+    event_type,
+    path,
+    ...details,
+  });
   const url = '/api/analytics/collect';
-  const body = JSON.stringify(payload);
-  if (useBeacon && typeof navigator !== 'undefined' && navigator.sendBeacon) {
-    const blob = new Blob([body], { type: 'application/json' });
-    navigator.sendBeacon(url, blob);
-    return;
-  }
+  // sendBeacon : l'envoi aboutit même si la page se ferme
+  if (beacon && navigator.sendBeacon?.(url, new Blob([body], { type: 'application/json' }))) return;
   fetch(url, { method: 'POST', body, headers: { 'Content-Type': 'application/json' }, keepalive: true }).catch(() => {});
 }
 
-/** Envoie un ping léger pour marquer la session comme visite humaine (après interaction ou délai > 1s). */
-export function sendHumanValidated() {
-  const { session_id } = getSessionPayload();
-  if (!session_id) return;
-  const payload = { session_id, human_validated: true };
-  sendToCollect(payload, true);
-}
-
-function getReferrer(): string {
-  if (typeof document === 'undefined') return '';
+/** Lien de campagne (`?utm_source=`), sinon site d'origine — jamais le site lui-même. */
+function getSource(): string | undefined {
   try {
-    return (document.referrer || '').trim();
+    const campaign = new URLSearchParams(window.location.search).get('utm_source')?.trim();
+    if (campaign) return `utm:${campaign.slice(0, 60)}`;
+    if (!document.referrer) return undefined;
+    const bare = (host: string) => host.replace(/^www\./, '');
+    const { hostname } = new URL(document.referrer);
+    return bare(hostname) === bare(window.location.hostname) ? undefined : document.referrer;
   } catch {
-    return '';
+    return undefined;
   }
 }
 
-export function trackPageview(path: string, durationSeconds?: number, isAuthenticated?: boolean) {
-  const { session_id, session } = getSessionPayload();
-  const payload: Record<string, unknown> = {
-    session_id,
-    session,
-    event_type: 'pageview',
-    path: path || '/',
-    duration: durationSeconds ?? undefined,
-    referrer: getReferrer(),
-  };
-  if (typeof isAuthenticated === 'boolean') payload.is_authenticated = isAuthenticated;
-  sendToCollect(payload, !!durationSeconds);
+export function trackPageview(path: string) {
+  send('pageview', path, { referrer: getSource() });
 }
 
-export function trackClick(path: string, elementId?: string, metadata?: Record<string, unknown>, isAuthenticated?: boolean) {
-  const { session_id, session } = getSessionPayload();
-  const payload: Record<string, unknown> = {
-    session_id,
-    session,
-    event_type: 'click',
-    path: path || '/',
-    element_id: elementId,
-    metadata: metadata ?? {},
-  };
-  if (typeof isAuthenticated === 'boolean') payload.is_authenticated = isAuthenticated;
-  sendToCollect(payload);
+export function trackClick(path: string, elementId: string) {
+  send('click', path, { element_id: elementId }, true);
 }
 
-/** Build full pageview payload (for sendBeacon with duration + is_authenticated). */
-export function buildPageviewPayload(path: string, durationSeconds: number, isAuthenticated?: boolean): Record<string, unknown> {
-  const { session_id, session } = getSessionPayload();
-  const payload: Record<string, unknown> = {
-    session_id,
-    session,
-    event_type: 'pageview',
-    path: path || '/',
-    duration: durationSeconds,
-    referrer: getReferrer(),
-  };
-  if (typeof isAuthenticated === 'boolean') payload.is_authenticated = isAuthenticated;
-  return payload;
+/** Temps visible cumulé sur la page : les statistiques gardent la plus grande valeur. */
+export function trackLeave(path: string, seconds: number) {
+  send('custom', path, { element_id: LEAVE_EVENT, duration: seconds }, true);
 }
 
-export function getPageEnterTime(): number {
-  if (typeof window === 'undefined') return 0;
-  try {
-    const t = sessionStorage.getItem(PAGE_ENTER_KEY);
-    return t ? parseInt(t, 10) : 0;
-  } catch {
-    return 0;
-  }
+/** Première vraie interaction (souris, doigt, clavier), une fois par visite. */
+export function trackHuman(path: string) {
+  if ((sessionId && humanSentFor === sessionId) || !canTrack(path)) return;
+  send('custom', path, { element_id: HUMAN_EVENT });
+  humanSentFor = sessionId;
 }
 
-export function setPageEnterTime() {
-  if (typeof window !== 'undefined') {
-    try {
-      sessionStorage.setItem(PAGE_ENTER_KEY, String(Date.now()));
-    } catch {}
-  }
-}
-
-export function getTimeOnPageSeconds(): number {
-  const enter = getPageEnterTime();
-  if (!enter) return 0;
-  return Math.max(0, Math.floor((Date.now() - enter) / 1000));
+/** Formulaire de contact envoyé (rien du message n'est transmis ici). */
+export function trackContactForm() {
+  send('custom', window.location.pathname, { element_id: 'contact|formulaire' });
 }

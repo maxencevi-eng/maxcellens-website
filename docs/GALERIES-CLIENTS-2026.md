@@ -250,6 +250,12 @@ Générer un ZIP de 4 Go dans une fonction Vercel n'est pas possible (temps et m
 
 Repli simple sur mobile : téléchargement par set, ou photo par photo.
 
+**Journal d'activité.** Afficher une photo, lire une vidéo ou ouvrir un document n'est jamais compté comme un téléchargement.
+
+- **ZIP** : la route `/download` remet un ticket signé avec les liens. Le navigateur le renvoie à `/api/galeries/telechargement-termine` une fois le ZIP créé : un ZIP annulé ou en échec n'est donc pas inscrit, et un ticket n'est inscrit qu'une fois. Les ZIP sans ticket datent de l'ancien suivi (inscrits dès la demande).
+- **Fichier seul** : le navigateur le reçoit directement de R2. Le journal inscrit donc le lancement, sans pouvoir vérifier la fin ; le même fichier redemandé en moins de 10 secondes n'est inscrit qu'une fois.
+- **Aperçu admin** : rien n'est inscrit.
+
 ### 2.6 Arborescence du code
 
 ```

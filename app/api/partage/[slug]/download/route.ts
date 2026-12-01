@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
-import { db, logEvent } from '@/lib/clientGalleries/db';
+import { db } from '@/lib/clientGalleries/db';
 import { hasFolderAccess, requestCookies, sharedFolderGalleries, sharedFolderLookup } from '@/lib/clientGalleries/public';
 import { objectKey, presign, r2Configured } from '@/lib/clientGalleries/r2';
-import { ipHash } from '@/lib/clientGalleries/security';
+import { makeDownloadTicket } from '@/lib/clientGalleries/security';
 import { normalizeDownload } from '@/lib/clientGalleries/types';
 
 export const dynamic = 'force-dynamic';
@@ -93,13 +93,20 @@ export async function POST(req: Request, ctx: Ctx) {
   }
   if (!files.length) return NextResponse.json({ error: 'Aucune photo' }, { status: 404 });
 
-  // Trace dans le journal de chaque galerie (scope « folder »), mais sans
-  // toucher au compteur de téléchargements : le lien du dossier sert au
-  // responsable pour une sauvegarde globale, pas au client de la galerie.
-  const ip = ipHash(req);
-  await Promise.all(
-    plan.map((p) => logEvent(p.g.id, 'download_zip', { ip_hash: ip, meta: { scope: 'folder', folder: f.id, size: p.size } }))
+  // Une fois le ZIP terminé, trace dans le journal de chaque galerie (scope
+  // « folder »), mais sans toucher au compteur de téléchargements : le lien du
+  // dossier sert au responsable pour une sauvegarde globale, pas au client.
+  const count = new Map<string, number>();
+  for (const ph of photos) count.set(ph.gallery_id, (count.get(ph.gallery_id) || 0) + 1);
+  const ticket = makeDownloadTicket(
+    plan
+      .filter((p) => count.has(p.g.id))
+      .map((p) => ({
+        gallery_id: p.g.id,
+        visitor_id: null,
+        meta: { scope: 'folder', folder: f.id, size: p.size, count: count.get(p.g.id) },
+      }))
   );
 
-  return NextResponse.json({ files, skipped });
+  return NextResponse.json({ files, skipped, ticket });
 }

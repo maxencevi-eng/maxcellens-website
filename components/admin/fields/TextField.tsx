@@ -18,7 +18,7 @@ export type TextFieldProps = {
   /** Police à chasse fixe — pour le HTML, le JSON, les slugs. */
   mono?: boolean;
   maxLength?: number;
-  type?: 'text' | 'email' | 'url' | 'password' | 'search';
+  type?: 'text' | 'email' | 'url' | 'password' | 'search' | 'date';
   autoComplete?: string;
 };
 

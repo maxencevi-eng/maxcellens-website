@@ -22,11 +22,17 @@ function load(file, fakes = {}, cache = new Map()) {
   return module.exports;
 }
 
-const { countMonth, monthRange, monthlyStats, readAll, PAGE_SIZE } = load('lib/monthlyStats.ts');
+const { monthRange, monthlyStats } = load('lib/monthlyStats.ts');
+const stats = load('lib/analyticsStats.ts');
+const { PAGE_SIZE, readAll } = stats;
+const { addDays, resolvePeriod, startOfDay } = load('lib/analyticsPeriod.ts');
+const { isPublicPath } = load('lib/analyticsShared.ts');
+const { monthlyHistory, purgeBefore } = load('lib/analyticsArchive.ts');
 const { hashIp } = load('lib/analytics.ts');
 
-const RANGE = { since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' };
-const FILTER = { excludeBots: true, excludeHashes: [], includeHashes: null, callerHash: null };
+// Minuit à Paris : 23 h UTC la veille, en hiver
+const RANGE = { since: '2026-10-31T23:00:00.000Z', until: '2026-11-30T23:00:00.000Z' };
+const FILTER = { excludeBots: true, excludeHashes: [], includeHashes: null };
 const HUMAN =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 let nextId = 0;
@@ -46,58 +52,168 @@ const visit = (session_id, { at = '2026-11-08T10:00:00Z', seconds = 5, page = '/
   }),
 ];
 
-test('un mois se lit en UTC, jamais à venir', () => {
+/** Jeu de données prêt à calculer. */
+const dataset = (sessions, events) => {
+  const bySession = new Map();
+  for (const event of events) bySession.set(event.session_id, [...(bySession.get(event.session_id) ?? []), event]);
+  return { sessions, events: bySession };
+};
+const event = (session_id, seconds, values) =>
+  row({
+    session_id, event_type: 'pageview', path: '/', element_id: null, duration: null,
+    created_at: new Date(Date.parse('2026-11-08T10:00:00Z') + seconds * 1000).toISOString(),
+    ...values,
+  });
+
+test('les mois et les jours suivent l’heure de Paris, été comme hiver', () => {
   const now = new Date('2026-12-01T13:00:00Z');
   assert.deepEqual(monthRange('2026-11', now), RANGE);
-  assert.equal(monthRange('2026-12', now).until, '2027-01-01T00:00:00.000Z');
+  assert.equal(monthRange('2026-10', now).since, '2026-09-30T22:00:00.000Z');
   for (const wrong of ['2027-01', '2026-13', '2026-1', '', null, '2026-11-01']) {
     assert.equal(monthRange(wrong, now), null);
   }
+  // Jours de changement d'heure
+  assert.equal(startOfDay('2026-03-29').toISOString(), '2026-03-28T23:00:00.000Z');
+  assert.equal(startOfDay('2026-03-30').toISOString(), '2026-03-29T22:00:00.000Z');
+  assert.equal(startOfDay('2026-10-25').toISOString(), '2026-10-24T22:00:00.000Z');
+  assert.equal(startOfDay('2026-10-26').toISOString(), '2026-10-25T23:00:00.000Z');
+  assert.equal(addDays('2026-02-28', 1), '2026-03-01');
 });
 
-test('les filtres sont ceux des écrans', () => {
+test('la période précédente s’arrête à la même heure, sans jamais chevaucher', () => {
+  const now = new Date('2026-12-01T13:00:00Z');
+  const ask = (query) => resolvePeriod(new URLSearchParams(query), now);
+  const month = ask('days=30');
+  assert.equal(month.days.length, 30);
+  assert.equal(month.days[29], '2026-12-01');
+  assert.deepEqual(month.previous, { since: '2026-10-02T22:00:00.000Z', until: '2026-11-01T13:00:00.000Z' });
+  assert.deepEqual(ask('period=current_month').previous, {
+    since: '2026-10-31T23:00:00.000Z', until: '2026-11-01T13:00:00.000Z',
+  });
+  const last = ask('period=last_month');
+  assert.deepEqual([last.since, last.until, last.previous.until], [RANGE.since, RANGE.until, RANGE.since]);
+  assert.deepEqual(ask('date=2026-11-10').days, ['2026-11-10']);
+  assert.equal(ask('date=2026-02-31').days.length, 30);
+});
+
+test('seul le site public compte', () => {
+  for (const path of ['/', '/galeries', '/galeries/mariage', '/animation', '/animation/', '/view', '/clients']) {
+    assert.equal(isPublicPath(path), true, path);
+  }
+  for (const path of ['/admin', '/admin/galeries', '/client/a', '/partage/b?x=1', '/bac', '/animation/technique', '/Client/a']) {
+    assert.equal(isPublicPath(path), false, path);
+  }
+  const visits = stats.buildVisits(
+    dataset([session('a'), session('b')], [...visit('a', { page: '/partage/x' }), ...visit('b'), ...visit('b', { page: '/client/y' })]),
+    FILTER,
+  );
+  assert.deepEqual(stats.countTotals(visits), { visitors: 1, visits: 1, views: 1, contacts: 0 });
+});
+
+test('un départ n’est pas une page vue, et son temps ne compte qu’une fois', () => {
+  const data = dataset([session('ancien'), session('nouveau')], [
+    // Ancienne collecte : départs enregistrés comme des pages vues, en double
+    event('ancien', 0, {}),
+    event('ancien', 20, { duration: 20 }),
+    event('ancien', 20, { duration: 20 }),
+    event('ancien', 21, { path: '/contact/' }),
+    event('ancien', 9000, { path: '/contact', duration: 8979 }),
+    // Nouvelle collecte
+    event('nouveau', 0, {}),
+    event('nouveau', 5, { event_type: 'custom', element_id: 'leave', duration: 5 }),
+    event('nouveau', 60, { event_type: 'custom', element_id: 'leave', duration: 12 }),
+  ]);
+  const [old, recent] = stats.buildVisits(data, FILTER);
+  assert.deepEqual(old.views, [{ path: '/', seconds: 20 }, { path: '/contact', seconds: 1800 }]);
+  assert.deepEqual(recent.views, [{ path: '/', seconds: 12 }]);
+  const summary = stats.summarize([old, recent], ['2026-11-08', '2026-11-09']);
+  assert.deepEqual(summary.details, { pagesPerVisit: 1.5, medianSeconds: 20, singlePagePercent: 50 });
+  assert.deepEqual(summary.daily, [
+    { date: '2026-11-08', visits: 2, views: 3 },
+    { date: '2026-11-09', visits: 0, views: 0 },
+  ]);
+});
+
+test('robots, visites courtes et IP exclues sont écartés, pas les vrais visiteurs', () => {
   const sessions = [
     session('ok'),
     session('court'),
+    session('court-humain'),
     session('sans-evenement'),
     session('marque', { is_bot: true }),
-    session('robot', { user_agent: 'Googlebot/2.1' }),
+    session('automate', { user_agent: `${HUMAN} HeadlessChrome/120.0` }),
+    // Marqué robot par l'ancienne règle Facebook, aujourd'hui reconnu comme visiteur
+    session('facebook', { is_bot: true, ip: '82.1.2.3', user_agent: `${HUMAN} [FB_IAB/FB4A;FBAV/400]` }),
     session('admin', { is_authenticated: true }),
     session('exclu'),
   ];
   const events = [
     ...visit('ok'),
     ...visit('court', { seconds: 1 }),
-    ...visit('marque'),
-    ...visit('robot'),
-    ...visit('admin'),
-    ...visit('exclu'),
+    event('court-humain', 0, {}),
+    event('court-humain', 1, { event_type: 'custom', element_id: 'human' }),
+    ...['marque', 'automate', 'facebook', 'admin', 'exclu'].flatMap((id) => visit(id)),
   ];
-  const count = (filter) => countMonth(sessions, [], events, RANGE, { ...FILTER, ...filter }).visitors;
-  assert.equal(count({ excludeHashes: ['h-exclu'] }), 1);
-  assert.equal(count({}), 2);
-  assert.equal(count({ includeHashes: ['h-exclu'] }), 1);
-  // Robots non exclus : tout compte, sauf les visites connectées.
-  assert.equal(count({ excludeBots: false }), 6);
+  const kept = (filter) =>
+    stats.buildVisits(dataset(sessions, events), { ...FILTER, ...filter }).map((one) => one.session.session_id);
+  assert.deepEqual(kept({ excludeHashes: ['h-exclu'] }), ['ok', 'court-humain', 'facebook']);
+  assert.deepEqual(kept({ includeHashes: ['h-exclu'] }), ['exclu']);
+  assert.equal(kept({ excludeBots: false }).length, 7);
 });
 
-test('/view : une visite par session, et seulement les clics externes', () => {
+test('une personne revenue deux fois : un visiteur, deux visites, des contacts sans doublon', () => {
+  const click = (element_id) => event('a', 10, { event_type: 'click', element_id });
+  const data = dataset([session('a', { ip_hash: 'x' }), session('b', { ip_hash: 'x' })], [
+    event('a', 0, {}),
+    click('contact|email'),
+    click('lien externe|email — Écrire'),
+    click('lien externe|06 74 96 64 58'),
+    click('élément|Texte'),
+    click('id|Accueil|CTA Contact'),
+    event('a', 12, { event_type: 'custom', element_id: 'contact|formulaire' }),
+    ...visit('b', { element: 'menu mobile|' }),
+  ]);
+  const summary = stats.summarize(stats.buildVisits(data, FILTER), ['2026-11-08']);
+  assert.deepEqual(summary.totals, { visitors: 1, visits: 2, views: 2, contacts: 3 });
+  assert.deepEqual(summary.contactDetail, { form: 1, email: 1, phone: 1 });
+  assert.deepEqual(summary.actions, [{ path: '/', element: 'id|Accueil|CTA Contact', count: 1 }]);
+});
+
+test('chaque provenance a le bon nom', () => {
+  const expected = {
+    '': stats.DIRECT,
+    'https://www.maxcellens.com/contact': stats.DIRECT,
+    'https://www.google.com/': 'Google',
+    'https://www.google.co.uk/': 'Google',
+    'https://mail.google.com/': 'E-mail',
+    'https://l.instagram.com/': 'Instagram',
+    'https://fr.pinterest.com/': 'Pinterest',
+    'https://t.co/abc': 'Twitter / X',
+    'https://www.netflix.com/': 'netflix.com',
+    'android-app://com.linkedin.android/': 'LinkedIn',
+    'utm:ig': 'Instagram',
+    'utm:LinkedIn': 'LinkedIn',
+    'utm:salon-2026': 'Campagne « salon-2026 »',
+  };
+  for (const [from, label] of Object.entries(expected)) assert.equal(stats.sourceLabel(from), label, from);
+});
+
+test('/view : une visite par session, et seulement les clics vers l’extérieur', () => {
   const link = { page: '/view', element: 'lien externe|Instagram' };
-  const sessions = [session('a'), session('b'), session('moi')];
-  const events = [
+  const data = dataset([session('a'), session('b'), session('moi')], [
     ...visit('a', link),
     ...visit('a', { ...link, at: '2026-11-08T10:05:00Z' }),
     ...visit('b', { page: '/view/', element: 'lien interne|Contact' }),
-    // Un clic externe depuis une autre page, et une visite du mois suivant.
     ...visit('b', { page: '/', element: 'lien externe|YouTube' }),
-    ...visit('a', { ...link, at: '2026-12-01T00:00:00Z' }),
-    ...visit('moi', link),
-  ];
-  const all = countMonth(sessions, sessions, events, RANGE, FILTER);
-  assert.deepEqual(all, { visitors: 3, viewVisits: 3, linkClicks: 3 });
-  // L'IP de l'appelant n'est écartée que des chiffres de /view.
-  const mine = countMonth(sessions, sessions, events, RANGE, { ...FILTER, callerHash: 'h-moi' });
-  assert.deepEqual(mine, { visitors: 3, viewVisits: 2, linkClicks: 2 });
+    ...visit('moi', { ...link, element: 'contact|email' }),
+  ]);
+  const visits = stats.buildVisits(data, FILTER);
+  const count = (caller) => {
+    const onView = stats.viewPageVisits(visits, caller);
+    return [onView.length, stats.countLinkClicks(onView)];
+  };
+  assert.deepEqual(count(null), [3, 3]);
+  assert.deepEqual(count('h-moi'), [2, 2]);
 });
 
 test('tout est lu au-delà de 1000 lignes, et une erreur arrête tout', async () => {
@@ -113,24 +229,45 @@ test('tout est lu au-delà de 1000 lignes, et une erreur arrête tout', async ()
 });
 
 /** Une fausse base Supabase : mêmes filtres, et la même limite de 1000 lignes. */
-function fakeDb(tables, failing = '') {
+function fakeDb(tables, failing = '', failingDelete = '') {
   return {
     from(table) {
       let rows = [...(tables[table] ?? [])];
       let from = 0;
       let to = PAGE_SIZE - 1;
+      let removing = false;
       const keep = (wanted) => {
         rows = rows.filter(wanted);
         return query;
       };
-      const result = () =>
-        table === failing
-          ? { data: null, error: { message: 'en panne' } }
-          : { data: rows.slice(from, Math.min(to + 1, from + PAGE_SIZE)), error: null };
+      const result = () => {
+        if (table === failing || (removing && table === failingDelete)) {
+          return { data: null, error: { message: 'en panne' } };
+        }
+        if (removing) {
+          const gone = new Set(rows);
+          tables[table] = tables[table].filter((one) => !gone.has(one));
+          return { data: null, error: null };
+        }
+        return { data: rows.slice(from, Math.min(to + 1, from + PAGE_SIZE)), error: null };
+      };
       const query = {
         select: () => query,
+        delete: () => {
+          removing = true;
+          return query;
+        },
+        upsert: async (value) => {
+          if (table === failing) return { error: { message: 'en panne' } };
+          tables[table] = [...(tables[table] ?? []).filter((one) => one.key !== value.key), value];
+          return { error: null };
+        },
+        like: (name, pattern) => keep((one) => String(one[name]).startsWith(pattern.replace('%', ''))),
         eq: (name, value) => keep((one) => one[name] === value),
-        in: (name, values) => keep((one) => values.includes(one[name])),
+        in: (name, values) => {
+          assert.ok(values.length <= 100, 'une liste trop longue serait refusée par Supabase');
+          return keep((one) => values.includes(one[name]));
+        },
         gte: (name, value) => keep((one) => Date.parse(one[name]) >= Date.parse(value)),
         lt: (name, value) => keep((one) => Date.parse(one[name]) < Date.parse(value)),
         order: (name) => {
@@ -159,14 +296,14 @@ function tables() {
   return {
     site_settings: [{ key: 'analytics_ip_filter', value: JSON.stringify({ exclude: ['1.2.3.4'] }) }],
     analytics_sessions: [
-      session('avant', { created_at: '2026-10-31T23:58:00Z' }),
+      session('avant', { created_at: '2026-10-31T22:58:00Z' }),
       ...ids.map((id) => session(id)),
       session('exclu', { ip_hash: hashIp('1.2.3.4') }),
     ],
     analytics_events: [
-      // Commencée en octobre, elle voit /view en novembre : une visite de /view seulement.
-      ...visit('avant', { at: '2026-10-31T23:58:00Z', seconds: 1 }),
-      ...visit('avant', { at: '2026-11-01T00:01:00Z', page: '/view', element: 'lien externe|Instagram' }),
+      // Commencée le 31 octobre à 23 h 58, heure de Paris : elle compte en octobre.
+      ...visit('avant', { at: '2026-10-31T22:58:00Z', page: '/view', element: 'lien externe|Instagram' }),
+      ...visit(ids[0], { page: '/view', element: 'lien externe|Instagram' }),
       ...ids.flatMap((id) => visit(id)),
       ...visit('exclu', { page: '/view' }),
     ],
@@ -187,6 +324,58 @@ test('un mois entier est compté, et on sait quand il est incomplet', async () =
   assert.equal((await monthlyStats(fakeDb(data), '2026-11', RANGE, null)).complete, false);
   for (const table of Object.keys(data)) {
     await assert.rejects(monthlyStats(fakeDb(data, table), '2026-11', RANGE, null), /en panne/);
+  }
+});
+
+test('une purge archive d’abord le mois, puis supprime ; l’archive ne change plus', async () => {
+  const data = tables();
+  const now = new Date('2026-12-20T12:00:00Z');
+  const first = await purgeBefore(fakeDb(data), '2026-11-08T09:00:00.000Z', now);
+  assert.deepEqual(first, { deleted: 1, archived: ['2026-10'] });
+
+  // La coupure tombe au milieu de novembre : tout novembre est archivé avant
+  const before = await monthlyStats(fakeDb(data), '2026-11', RANGE, null);
+  const second = await purgeBefore(fakeDb(data), '2026-11-08T11:00:00.000Z', now);
+  assert.deepEqual(second, { deleted: 1201, archived: ['2026-11'] });
+  assert.equal(data.analytics_sessions.length, 0);
+  assert.equal(data.analytics_events.length, 0);
+  assert.equal(before.complete, true);
+  assert.deepEqual(await monthlyStats(fakeDb(data), '2026-11', RANGE, null), before);
+
+  assert.deepEqual(await purgeBefore(fakeDb(data), '2026-11-30T00:00:00.000Z', now), { deleted: 0, archived: [] });
+  const history = await monthlyHistory(fakeDb(data), now);
+  assert.deepEqual(history.map((one) => [one.month, one.visits, one.complete]), [
+    ['2026-11', 1200, true],
+    ['2026-10', 1, false],
+  ]);
+  const saved = data.site_settings.filter((one) => one.key.startsWith('analytics_month_'));
+  assert.ok(saved.every((one) => !/ip|hash|session|agent/i.test(one.value)));
+});
+
+test('si l’archivage échoue, rien n’est supprimé ; une suppression interrompue peut reprendre', async () => {
+  const now = new Date('2026-12-20T12:00:00Z');
+  const data = tables();
+  const total = data.analytics_sessions.length;
+  await assert.rejects(purgeBefore(fakeDb(data, 'site_settings'), RANGE.until, now), /en panne/);
+  assert.equal(data.analytics_sessions.length, total);
+
+  await assert.rejects(purgeBefore(fakeDb(data, '', 'analytics_sessions'), RANGE.until, now), /en panne/);
+  const archived = await monthlyStats(fakeDb(data), '2026-11', RANGE, null);
+  assert.equal(archived.visitors, 1200);
+  assert.equal((await purgeBefore(fakeDb(data), RANGE.until, now)).deleted, total);
+  assert.deepEqual(await monthlyStats(fakeDb(data), '2026-11', RANGE, null), archived);
+});
+
+test('un ticket de ZIP ne peut être ni inventé ni modifié', () => {
+  process.env.GALLERY_SECRET ??= 'x'.repeat(40);
+  const { makeDownloadTicket, readDownloadTicket } = load('lib/clientGalleries/security.ts');
+  const entries = [{ gallery_id: 'g1', visitor_id: null, meta: { scope: 'all' } }];
+  const ticket = makeDownloadTicket(entries);
+  assert.deepEqual(readDownloadTicket(ticket).entries, entries);
+  assert.notEqual(readDownloadTicket(makeDownloadTicket(entries)).id, readDownloadTicket(ticket).id);
+  const forged = Buffer.from(JSON.stringify({ id: 'a', exp: 9e9, entries })).toString('base64url');
+  for (const wrong of [null, 5, '', 'a.b', `${forged}.${ticket.split('.')[1]}`]) {
+    assert.equal(readDownloadTicket(wrong), null);
   }
 });
 

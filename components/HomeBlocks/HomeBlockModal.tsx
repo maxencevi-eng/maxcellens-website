@@ -205,6 +205,7 @@ export default function HomeBlockModal({ blockKey, initialData, onClose, onSaved
   const [eyebrowHidden, setEyebrowHidden] = useState(false);
   const [introReel, setIntroReel] = useState<{ url: string; path?: string }[]>([]);
   const [introReelAuto, setIntroReelAuto] = useState(true);
+  const [introReelSpeed, setIntroReelSpeed] = useState(100);
   const [uploadingIntroReel, setUploadingIntroReel] = useState(false);
   const [introReelProgress, setIntroReelProgress] = useState({ done: 0, total: 0 });
   const [uploadingIntroImage, setUploadingIntroImage] = useState(false);
@@ -416,6 +417,7 @@ export default function HomeBlockModal({ blockKey, initialData, onClose, onSaved
       setIntroImageTilted(d.imageTilted ?? false);
       setIntroReel(Array.isArray(d.reelImages) ? d.reelImages.filter((im: any) => im?.url) : []);
       setIntroReelAuto(d.reelAuto !== false);
+      setIntroReelSpeed(Number(d.reelSpeed ?? 100));
       setIntroHtml(d.html ?? "");
       setIntroServicesHtml(d.servicesHtml ?? "");
       setIntroBackgroundColor(d.backgroundColor ?? "");
@@ -917,6 +919,7 @@ export default function HomeBlockModal({ blockKey, initialData, onClose, onSaved
           imageTilted: introImageTilted || undefined,
           reelImages: introReel,
           reelAuto: introReelAuto,
+          reelSpeed: introReelSpeed,
           html: introHtml,
           servicesHtml: introServicesHtml || undefined,
           backgroundColor: introBackgroundColor?.trim() || undefined,
@@ -1238,6 +1241,28 @@ export default function HomeBlockModal({ blockKey, initialData, onClose, onSaved
                   <input type="checkbox" checked={introReelAuto} onChange={(e) => setIntroReelAuto(e.target.checked)} />
                   Compléter avec les images des autres blocs (portraits, services, cadreur…)
                 </label>
+                <div style={{ marginTop: 16 }}>
+                  <label htmlFor="intro-reel-speed" style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14, fontWeight: 600, marginBottom: 6 }}>
+                    Vitesse de défilement
+                    <span style={{ fontWeight: 400, color: 'var(--muted)' }}>
+                      {introReelSpeed === 0 ? 'Immobile' : introReelSpeed === 100 ? 'Normale (100 %)' : `${introReelSpeed} %`}
+                    </span>
+                  </label>
+                  <input
+                    id="intro-reel-speed"
+                    type="range"
+                    min={0}
+                    max={300}
+                    step={25}
+                    value={introReelSpeed}
+                    onChange={(e) => setIntroReelSpeed(Number(e.target.value))}
+                    style={{ width: '100%' }}
+                  />
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--muted)' }}>
+                    <span>Immobile</span>
+                    <span>3 fois plus rapide</span>
+                  </div>
+                </div>
               </div>
               </>)}
 

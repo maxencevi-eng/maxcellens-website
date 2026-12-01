@@ -4,40 +4,50 @@ import { useEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { supabase } from '../../lib/supabase';
 import {
-  trackPageview,
+  setTrackingAllowed,
   trackClick,
-  setPageEnterTime,
-  getTimeOnPageSeconds,
-  sendToCollect,
-  buildPageviewPayload,
-  sendHumanValidated,
+  trackHuman,
+  trackLeave,
+  trackPageview,
 } from '../../lib/analyticsClient';
+import { isPublicPath, isUsefulAction } from '../../lib/analyticsShared';
+
+/** Page affichée, et temps pendant lequel elle est réellement visible. */
+type Page = { path: string; visibleMs: number; shownAt: number | null; sentSeconds: number };
+
+/** Met le compteur en pause et envoie le temps visible, s'il a augmenté. */
+function sendTime(page: Page | null) {
+  if (!page) return;
+  if (page.shownAt !== null) {
+    page.visibleMs += Date.now() - page.shownAt;
+    page.shownAt = null;
+  }
+  const seconds = Math.floor(page.visibleMs / 1000);
+  if (seconds <= page.sentSeconds) return;
+  page.sentSeconds = seconds;
+  trackLeave(page.path, seconds);
+}
 
 export default function AnalyticsCollector() {
   const pathname = usePathname();
-  // Ne pas tracker les sous-pages /animation/* (interfaces acteurs/managers/admin/technique...)
-  // Ni les galeries clients (/client/*) : pages privées, suivies dans leur propre journal
-  const shouldTrack = !pathname || pathname === '/animation' || (!pathname.startsWith('/animation/') && !pathname.startsWith('/client/'));
-  const pathRef = useRef<string | null>(null);
-  const isAuthenticatedRef = useRef(false);
+  const pageRef = useRef<Page | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
 
+  // Rien n'est envoyé tant qu'on ne sait pas si le visiteur est l'admin
   useEffect(() => {
     let mounted = true;
-    supabase.auth.getSession().then(({ data: { session } }) => {
+    const ready = (connected: boolean) => {
       if (!mounted) return;
-      isAuthenticatedRef.current = !!session?.user;
+      clearTimeout(fallback);
+      setTrackingAllowed(!connected);
       setAuthChecked(true);
-    }).catch(() => {
-      if (!mounted) return;
-      setAuthChecked(true);
-    });
-    const fallback = setTimeout(() => {
-      if (!mounted) return;
-      setAuthChecked((prev) => prev || true);
-    }, 2000);
+    };
+    const fallback = setTimeout(() => ready(false), 2000);
+    supabase.auth.getSession()
+      .then(({ data: { session } }) => ready(!!session?.user))
+      .catch(() => ready(false));
     const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
-      isAuthenticatedRef.current = !!session?.user;
+      setTrackingAllowed(!session?.user);
     });
     return () => {
       mounted = false;
@@ -46,76 +56,51 @@ export default function AnalyticsCollector() {
     };
   }, []);
 
-  // Validation humaine : après interaction (souris, scroll, touch) ou délai > 1s, on marque la visite comme humaine (une fois par session)
-  const humanValidatedSentRef = useRef(false);
+  // Page ouverte : on termine la précédente, puis on compte la nouvelle si elle est publique
   useEffect(() => {
-    if (!shouldTrack) return;
-    if (typeof window === 'undefined' || !authChecked) return;
-    if (isAuthenticatedRef.current) return;
+    if (!authChecked) return;
     const path = pathname || window.location.pathname || '/';
-    // En navigation in-app : envoyer le "leave" de la page précédente avec la durée avant de changer de page
-    const prevPath = pathRef.current;
-    if (prevPath != null && prevPath !== path) {
-      const duration = getTimeOnPageSeconds();
-      const payload = buildPageviewPayload(prevPath, duration, false);
-      sendToCollect(payload, true);
-    }
-    setPageEnterTime();
-    pathRef.current = path;
-    trackPageview(path, undefined, false);
-
-    // Détection comportementale passive : valider comme humaine après première interaction ou 1s
-    if (humanValidatedSentRef.current) return;
-    let done = false;
-    function markHuman() {
-      if (done) return;
-      done = true;
-      humanValidatedSentRef.current = true;
-      sendHumanValidated();
-      window.removeEventListener('mousemove', markHuman, { capture: true });
-      window.removeEventListener('scroll', markHuman, { capture: true, passive: true } as EventListenerOptions);
-      window.removeEventListener('touchstart', markHuman, { capture: true, passive: true } as EventListenerOptions);
-      if (tid) clearTimeout(tid);
-    }
-    const tid = setTimeout(markHuman, 1000);
-    window.addEventListener('mousemove', markHuman, { capture: true, once: true });
-    window.addEventListener('scroll', markHuman, { capture: true, passive: true, once: true });
-    window.addEventListener('touchstart', markHuman, { capture: true, passive: true, once: true });
-    return () => {
-      if (!done && tid) clearTimeout(tid);
-      window.removeEventListener('mousemove', markHuman, { capture: true });
-      window.removeEventListener('scroll', markHuman, { capture: true, passive: true } as EventListenerOptions);
-      window.removeEventListener('touchstart', markHuman, { capture: true, passive: true } as EventListenerOptions);
-    };
-  }, [pathname, authChecked, shouldTrack]);
+    if (pageRef.current?.path === path) return;
+    sendTime(pageRef.current);
+    pageRef.current = null;
+    if (!isPublicPath(path)) return;
+    const visible = document.visibilityState === 'visible';
+    pageRef.current = { path, visibleMs: 0, shownAt: visible ? Date.now() : null, sentSeconds: 0 };
+    trackPageview(path);
+  }, [pathname, authChecked]);
 
   useEffect(() => {
-    if (!shouldTrack) return;
-    if (typeof window === 'undefined') return;
-    function sendLeave() {
-      if (isAuthenticatedRef.current) return; // Ne pas envoyer si connecté
-      const path = pathRef.current || window.location.pathname || '/';
-      const duration = getTimeOnPageSeconds();
-      const payload = buildPageviewPayload(path, duration, false);
-      sendToCollect(payload, true);
-    }
+    // Le temps s'arrête quand l'onglet passe en arrière-plan et reprend à son retour
     function onVisibilityChange() {
-      if (document.visibilityState === 'hidden') sendLeave();
+      const page = pageRef.current;
+      if (document.visibilityState === 'hidden') sendTime(page);
+      else if (page && page.shownAt === null) page.shownAt = Date.now();
     }
-    function onBeforeUnload() {
-      sendLeave();
+    function onPageHide() {
+      sendTime(pageRef.current);
     }
+    // Page restaurée par le bouton « retour » du navigateur
+    function onPageShow() {
+      onVisibilityChange();
+    }
+    function onInteraction() {
+      if (pageRef.current) trackHuman(pageRef.current.path);
+    }
+    const interactions = ['pointermove', 'pointerdown', 'touchstart', 'wheel', 'keydown'];
     document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
+    interactions.forEach((name) => window.addEventListener(name, onInteraction, { capture: true, passive: true }));
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
+      interactions.forEach((name) => window.removeEventListener(name, onInteraction, { capture: true }));
     };
   }, []);
 
   useEffect(() => {
-    if (!shouldTrack) return;
-    if (typeof window === 'undefined' || !authChecked) return; // Attendre la connaissance de l'auth avant d'écouter les clics
+    if (!authChecked) return;
     function findClickableInPath(ev: MouseEvent): HTMLElement | null {
       const path = (ev as any).composedPath?.() as HTMLElement[] | undefined;
       if (Array.isArray(path)) {
@@ -138,6 +123,9 @@ export default function AnalyticsCollector() {
       return target;
     }
     function getElementTypeAndDetail(el: HTMLElement): string {
+      const contactHref = (el.closest?.('a')?.getAttribute('href') ?? '').trim();
+      if (/^mailto:/i.test(contactHref)) return 'contact|email';
+      if (/^tel:/i.test(contactHref)) return 'contact|téléphone';
       const dataId = el.getAttribute?.('data-analytics-id') || el.closest?.('[data-analytics-id]')?.getAttribute?.('data-analytics-id');
       if (dataId) return `id|${dataId}`;
       const link = el.tagName === 'A' ? (el as HTMLAnchorElement) : el.closest?.('a');
@@ -147,7 +135,6 @@ export default function AnalyticsCollector() {
         const resolvedHref = anchor.href || rawHref || '';
         const href = resolvedHref;
         const text = (link as HTMLElement).textContent?.trim().slice(0, 80) || (link as HTMLElement).innerText?.trim().slice(0, 80) || '';
-        if (/^mailto:/i.test(rawHref) || /^mailto:/i.test(href)) return `lien externe|email${text ? ` — ${text}` : ''}`;
         try {
           const base = typeof window !== 'undefined' ? window.location.origin : '';
           const url = href.startsWith('http') ? new URL(href) : new URL(href, base || 'http://localhost');
@@ -247,16 +234,15 @@ export default function AnalyticsCollector() {
       return text ? `élément|${text}` : 'inconnu|';
     }
     function handleClick(e: MouseEvent) {
-      if (isAuthenticatedRef.current) return; // Ne pas enregistrer les clics si connecté
       const path = window.location.pathname || '/';
       const clickable = findClickableInPath(e);
       if (!clickable) return;
       const typeDetail = getElementTypeAndDetail(clickable);
-      trackClick(path, typeDetail, {}, false);
+      if (isUsefulAction(typeDetail)) trackClick(path, typeDetail);
     }
     document.addEventListener('click', handleClick, { capture: true, passive: true });
     return () => document.removeEventListener('click', handleClick, { capture: true });
-  }, [authChecked, shouldTrack]);
+  }, [authChecked]);
 
   return null;
 }

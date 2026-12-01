@@ -3,6 +3,7 @@
 import React, { useRef, useState } from 'react';
 import { Download, Images } from 'lucide-react';
 import { formatBytes } from '../../lib/clientGalleries/types';
+import { confirmDownload } from '../../lib/clientGalleries/confirmDownload';
 import ClientShell from './ClientShell';
 import Brand from './Brand';
 import styles from './ClientGallery.module.css';
@@ -90,11 +91,11 @@ export default function FolderShare({
       say(ctrl.signal.aborted ? 'Téléchargement arrêté' : j.error || 'Téléchargement impossible');
       return;
     }
-    await runZip(j.files as ZipFile[], writable, ctrl);
+    await runZip(j.files as ZipFile[], writable, ctrl, j.ticket);
     if (j.skipped?.length && !ctrl.signal.aborted) say(`${j.skipped.length} galerie(s) non incluse(s) : téléchargement non autorisé.`);
   }
 
-  async function runZip(list: ZipFile[], writable: any, ctrl: AbortController) {
+  async function runZip(list: ZipFile[], writable: any, ctrl: AbortController, ticket?: string) {
     const total = list.length;
     const totalBytes = list.reduce((a, f) => a + (f.size || 0), 0);
     if (!writable && totalBytes > 1.8e9) {
@@ -131,6 +132,7 @@ export default function FolderShare({
         a.remove();
         setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
       }
+      void confirmDownload(ticket);
       setZip({ done: total, total, label: 'Terminé' });
       setTimeout(() => setZip(null), 2500);
     } catch (e: any) {

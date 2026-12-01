@@ -12,6 +12,8 @@ export async function POST(req: Request, ctx: Ctx) {
   const { slug } = await ctx.params;
   const r = await guardPublic(req, slug);
   if ('error' in r) return r.error;
+  // L'aperçu admin n'est pas une visite du client
+  if (r.preview) return NextResponse.json({ ok: true });
   const ua = req.headers.get('user-agent') || '';
   if (/bot|crawl|spider|preview|facebookexternalhit|slackbot|whatsapp/i.test(ua)) return NextResponse.json({ ok: true });
   await Promise.all([

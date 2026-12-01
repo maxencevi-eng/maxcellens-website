@@ -1,144 +1,103 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '../../../../lib/supabaseAdmin';
 import { hashIp, getClientIp, getGeoFromHeaders } from '../../../../lib/analytics';
+import { HUMAN_EVENT, LEAVE_EVENT, MAX_PAGE_SECONDS, isPublicPath, normalizePath } from '../../../../lib/analyticsShared';
 import { isBotByServer } from '../../../../lib/bot-detection';
+import { rateLimit } from '../../../../lib/rateLimit';
 
 export const dynamic = 'force-dynamic';
 
-type CollectBody = {
-  session_id: string;
-  session?: { device?: string; os?: string; browser?: string };
-  event_type?: 'pageview' | 'click' | 'custom' | 'human_validated';
-  path?: string;
-  element_id?: string;
-  metadata?: Record<string, unknown>;
-  duration?: number;
-  is_authenticated?: boolean;
-  referrer?: string;
-  /** Côté client : visite validée comme humaine (interaction ou délai > 1s). */
-  human_validated?: boolean;
-};
+const EVENT_TYPES = ['pageview', 'click', 'custom'];
 
-export async function POST(req: Request) {
+/** Texte reçu du navigateur : jamais de confiance, toujours une longueur limitée. */
+const text = (value: unknown, max: number): string | null =>
+  typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null;
+
+/** Le site local et les aperçus Vercel partagent la base du vrai site : ils n'y écrivent pas. */
+const isLiveSite = () =>
+  process.env.NODE_ENV === 'production' && (!process.env.VERCEL_ENV || process.env.VERCEL_ENV === 'production');
+
+function isOtherSite(headers: Headers): boolean {
+  const origin = headers.get('origin');
+  if (!origin) return false;
   try {
-    if (!supabaseAdmin) return NextResponse.json({ ok: false }, { status: 503 });
-    const body = (await req.json()) as CollectBody;
-    const { session_id, session: sessionInfo, event_type, path, element_id, metadata, duration, is_authenticated, referrer, human_validated } = body;
-    if (!session_id) return NextResponse.json({ ok: false }, { status: 400 });
+    return new URL(origin).host !== (headers.get('x-forwarded-host') || headers.get('host'));
+  } catch {
+    return true;
+  }
+}
 
-    // Ping léger : uniquement marquer la session comme humaine (pas d'événement)
-    if (human_validated === true) {
-      try {
-        const { error: upErr } = await supabaseAdmin
-          .from('analytics_sessions')
-          .update({ human_validated: true, updated_at: new Date().toISOString() })
-          .eq('session_id', session_id);
-        if (upErr && /column.*human_validated/i.test(upErr.message)) {
-          // Colonne absente : ignorer silencieusement
-        }
-      } catch (_) {}
-      return NextResponse.json({ ok: true });
+/** POST /api/analytics/collect — enregistre une page vue, un clic ou le temps passé. */
+export async function POST(req: Request) {
+  if (!isLiveSite()) return NextResponse.json({ ok: true });
+  if (!supabaseAdmin) return NextResponse.json({ ok: false }, { status: 503 });
+  if (isOtherSite(req.headers)) return NextResponse.json({ ok: false }, { status: 403 });
+
+  try {
+    const body = await req.json().catch(() => null);
+    // Ancienne version du site encore ouverte : sa validation « humaine » n'est pas fiable
+    if (body?.human_validated === true) return NextResponse.json({ ok: true });
+
+    const session_id = text(body?.session_id, 80);
+    const rawPath = text(body?.path, 500);
+    if (!session_id || !/^s_\w+$/.test(session_id) || !EVENT_TYPES.includes(body.event_type)) {
+      return NextResponse.json({ ok: false }, { status: 400 });
     }
-
-    if (!event_type) return NextResponse.json({ ok: false }, { status: 400 });
-
-    // Ne pas enregistrer les visites (sessions ni événements) quand le visiteur est connecté
-    if (is_authenticated === true) return NextResponse.json({ ok: true });
+    if (body.is_authenticated === true || !isPublicPath(rawPath)) return NextResponse.json({ ok: true });
 
     const ip = getClientIp(req.headers);
-    const ip_hash = hashIp(ip);
-    const { country, city } = getGeoFromHeaders(req.headers);
-    const userAgent = req.headers.get('user-agent')?.trim() ?? null;
-    const is_bot = isBotByServer(userAgent, ip);
+    if (!rateLimit(`analytics:${ip}`, 240, 60_000)) return NextResponse.json({ ok: false }, { status: 429 });
 
-    let referrerValue: string | null = null;
-    let includeReferrerInRow = false;
-    try {
-      const refFromClient = (referrer != null && String(referrer).trim() !== '') ? String(referrer).trim() : null;
-      if (event_type === 'pageview' && refFromClient) {
-        const { data: existing, error } = await supabaseAdmin.from('analytics_sessions').select('referrer').eq('session_id', session_id).maybeSingle();
-        if (!error) {
-          const existingReferrer = (existing as { referrer?: string } | null)?.referrer;
-          referrerValue = existingReferrer ? existingReferrer : refFromClient;
-          includeReferrerInRow = true;
-        }
-      } else {
-        const { data: existing, error } = await supabaseAdmin.from('analytics_sessions').select('referrer').eq('session_id', session_id).maybeSingle();
-        if (!error) {
-          referrerValue = (existing as { referrer?: string } | null)?.referrer ?? null;
-          includeReferrerInRow = true;
-        }
-      }
-    } catch (_) {
-      // Colonne referrer absente ou autre erreur : on n'envoie pas referrer pour ne pas faire échouer l'upsert
-    }
+    const path = normalizePath(rawPath);
+    const seconds = typeof body.duration === 'number' && Number.isFinite(body.duration)
+      ? Math.max(0, Math.min(Math.floor(body.duration), MAX_PAGE_SECONDS))
+      : null;
+    // L'ancienne version envoyait un départ comme une page vue avec une durée
+    const oldLeave = body.event_type === 'pageview' && seconds !== null;
+    const event_type: string = oldLeave ? 'custom' : body.event_type;
+    const element_id = oldLeave ? LEAVE_EVENT : text(body.element_id, 200);
+    const duration = element_id === LEAVE_EVENT ? seconds : null;
 
-    const sessionRow: Record<string, unknown> = {
-      session_id,
-      ip_hash,
-      device: sessionInfo?.device ?? null,
-      os: sessionInfo?.os ?? null,
-      browser: sessionInfo?.browser ?? null,
-      country: country ?? null,
-      city: city ?? null,
-      is_authenticated: false,
-      updated_at: new Date().toISOString(),
-      is_bot: !!is_bot,
-      human_validated: body.human_validated === true ? true : null,
-    };
-    if (includeReferrerInRow) sessionRow.referrer = referrerValue;
-    sessionRow.ip = ip ?? null;
-    sessionRow.user_agent = userAgent;
+    const userAgent = text(req.headers.get('user-agent'), 500);
+    const { error: sessionError } = await supabaseAdmin.from('analytics_sessions').upsert(
+      {
+        session_id,
+        ip,
+        ip_hash: hashIp(ip),
+        ...getGeoFromHeaders(req.headers),
+        device: text(body.session?.device, 40),
+        os: text(body.session?.os, 40),
+        browser: text(body.session?.browser, 40),
+        user_agent: userAgent,
+        is_bot: isBotByServer(userAgent, ip),
+        is_authenticated: false,
+        updated_at: new Date().toISOString(),
+        // Absent du reste du temps : un événement suivant ne doit pas l'effacer
+        ...(event_type === 'custom' && element_id === HUMAN_EVENT ? { human_validated: true } : {}),
+      },
+      { onConflict: 'session_id' },
+    );
+    if (sessionError) throw new Error(sessionError.message);
 
-    let { error: sessionError } = await supabaseAdmin
-      .from('analytics_sessions')
-      .upsert(sessionRow, { onConflict: 'session_id', ignoreDuplicates: false });
-
-    if (sessionError && /column.*ip/i.test(sessionError.message)) {
-      delete sessionRow.ip;
-      const retry = await supabaseAdmin
+    // La première provenance connue de la visite est conservée
+    const referrer = event_type === 'pageview' ? text(body.referrer, 500) : null;
+    if (referrer) {
+      const { error } = await supabaseAdmin
         .from('analytics_sessions')
-        .upsert(sessionRow, { onConflict: 'session_id', ignoreDuplicates: false });
-      sessionError = retry.error;
-    }
-    if (sessionError && /column.*user_agent/i.test(sessionError.message)) {
-      delete sessionRow.user_agent;
-      const retry = await supabaseAdmin
-        .from('analytics_sessions')
-        .upsert(sessionRow, { onConflict: 'session_id', ignoreDuplicates: false });
-      sessionError = retry.error;
-    }
-    if (sessionError && (/column.*is_bot|column.*human_validated/i.test(sessionError.message))) {
-      delete sessionRow.is_bot;
-      delete sessionRow.human_validated;
-      const retry = await supabaseAdmin
-        .from('analytics_sessions')
-        .upsert(sessionRow, { onConflict: 'session_id', ignoreDuplicates: false });
-      sessionError = retry.error;
-    }
-    if (sessionError) {
-      console.error('analytics collect session upsert error', sessionError);
-      console.error('analytics session', sessionError); return NextResponse.json({ ok: false }, { status: 500 });
+        .update({ referrer })
+        .eq('session_id', session_id)
+        .is('referrer', null);
+      if (error) console.error('analytics collect referrer', error.message);
     }
 
-    const eventRow = {
-      session_id,
-      event_type,
-      path: path ?? null,
-      element_id: element_id ?? null,
-      metadata: metadata ?? {},
-      duration: duration ?? null,
-    };
-
-    const { error: eventError } = await supabaseAdmin.from('analytics_events').insert(eventRow);
-    if (eventError) {
-      console.error('analytics collect event insert error', eventError);
-      console.error('analytics event', eventError); return NextResponse.json({ ok: false }, { status: 500 });
-    }
+    const { error: eventError } = await supabaseAdmin
+      .from('analytics_events')
+      .insert({ session_id, event_type, path, element_id, duration, metadata: {} });
+    if (eventError) throw new Error(eventError.message);
 
     return NextResponse.json({ ok: true });
-  } catch (e: unknown) {
-    console.error('analytics collect error', e);
+  } catch (error) {
+    console.error('analytics collect error', error);
     return NextResponse.json({ ok: false }, { status: 500 });
   }
 }

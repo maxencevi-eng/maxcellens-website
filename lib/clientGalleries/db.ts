@@ -183,18 +183,21 @@ export async function logEvent(
   type: string,
   extra: { photo_id?: string | null; visitor_id?: string | null; ip_hash?: string | null; meta?: any } = {}
 ) {
+  // Le journal ne bloque jamais le client, mais un échec doit rester visible dans les logs
   try {
-    await db.from('client_gallery_events').insert({ gallery_id: galleryId, type, ...extra });
-  } catch {
-    /* journal best-effort */
+    const { error } = await db.from('client_gallery_events').insert({ gallery_id: galleryId, type, ...extra });
+    if (error) console.error('client gallery event', type, error.message);
+  } catch (e) {
+    console.error('client gallery event', type, e);
   }
 }
 
 export async function bump(galleryId: string, views: number, downloads: number) {
   try {
-    await db.rpc('client_gallery_bump', { p_id: galleryId, p_views: views, p_downloads: downloads });
-  } catch {
-    /* compteur best-effort */
+    const { error } = await db.rpc('client_gallery_bump', { p_id: galleryId, p_views: views, p_downloads: downloads });
+    if (error) console.error('client gallery counter', error.message);
+  } catch (e) {
+    console.error('client gallery counter', e);
   }
 }
 
