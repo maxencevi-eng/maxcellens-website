@@ -16,6 +16,10 @@
   min-width: 0;
 }
 
+.stack:not(:empty) + .stack {
+  margin-top: var(--adm-space-5);
+}
+
 .refreshing {
   opacity: 0.55;
 }
@@ -98,10 +102,6 @@
 
 /* ── Tableaux ──────────────────────────────────────────────────────────── */
 
-.panel {
-  margin-top: var(--adm-space-3);
-}
-
 .columns {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -175,7 +175,7 @@
   margin-top: var(--adm-space-2);
 }
 
-/* ── Parties repliées ──────────────────────────────────────────────────── */
+/* ── Réglages et parties repliées ──────────────────────────────────────────────────── */
 
 .fold {
   border-top: 1px solid var(--adm-border);
@@ -195,6 +195,7 @@
 
 .details {
   display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--adm-space-3);
   margin: 0;
   font-size: var(--adm-text-base);
@@ -215,6 +216,21 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--adm-space-2);
+}
+
+.saveBar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--adm-space-2);
+  padding: var(--adm-space-3);
+  font-weight: 600;
+  background: var(--adm-surface-active);
+  border-radius: var(--adm-radius-sm);
 }
 
 .visitor summary {
@@ -242,7 +258,8 @@
     font-size: 26px;
   }
 
-  .columns {
+  .columns,
+  .details {
     grid-template-columns: minmax(0, 1fr);
   }
 

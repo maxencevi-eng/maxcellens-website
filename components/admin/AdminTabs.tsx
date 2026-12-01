@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import styles from './AdminTabs.module.css';
 
 export type AdminTab = {
@@ -30,6 +30,17 @@ export default function AdminTabs({
   variant = 'underline',
 }: AdminTabsProps) {
   const listRef = useRef<HTMLDivElement | null>(null);
+
+  // Barre plus large que l'écran (mobile) : l'onglet actif reste entièrement visible
+  useEffect(() => {
+    const list = listRef.current;
+    const node = list?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!list || !node) return;
+    const bar = list.getBoundingClientRect();
+    const tab = node.getBoundingClientRect();
+    if (tab.left < bar.left) list.scrollLeft -= bar.left - tab.left;
+    else if (tab.right > bar.right) list.scrollLeft += tab.right - bar.right;
+  }, [active]);
 
   /** Flèches gauche/droite pour naviguer entre onglets (pattern ARIA tablist). */
   function onKeyDown(e: React.KeyboardEvent) {

@@ -39,7 +39,8 @@
 .tab:focus-visible {
   outline: none;
   border-radius: var(--adm-radius-xs) var(--adm-radius-xs) 0 0;
-  box-shadow: var(--adm-shadow-focus);
+  /* Intérieur : la barre défilante couperait un contour extérieur */
+  box-shadow: inset 0 0 0 2px var(--adm-accent-ring);
 }
 
 .active {

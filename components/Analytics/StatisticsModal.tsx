@@ -2,12 +2,19 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { AdminModal, AdminNotice, AdminTabs, SelectField, TextField } from '../admin';
+import { AdminModal, AdminNotice, SelectField, TextField } from '../admin';
 import StatsAdvanced, { type StatsVisitor } from './StatsAdvanced';
 import StatsHistory from './StatsHistory';
 import StatsTable from './StatsTable';
 import {
-  adminFetch, formatAction, formatCity, formatCountry, formatDay, formatDuration, formatNumber, formatPage,
+  adminFetch,
+  formatAction,
+  formatCity,
+  formatCountry,
+  formatDay,
+  formatDuration,
+  formatNumber,
+  formatPage,
 } from './statsFormat';
 import styles from './StatisticsModal.module.css';
 
@@ -39,10 +46,14 @@ const PERIODS = [
   { value: 'date', label: 'Une journée précise' },
 ];
 const TABS = [
+  { id: 'summary', label: 'Résumé' },
   { id: 'pages', label: 'Pages' },
   { id: 'sources', label: 'Provenance' },
   { id: 'places', label: 'Lieux' },
   { id: 'actions', label: 'Actions' },
+  { id: 'visitors', label: 'Visiteurs' },
+  { id: 'history', label: 'Historique' },
+  { id: 'settings', label: 'Réglages' },
 ];
 const ALL_COUNTRIES = 'all';
 /** Couleurs vérifiées pour les personnes daltoniennes, sur fond blanc. */
@@ -71,7 +82,9 @@ function Detail({ label, value, hint }: { label: string; value: string; hint: st
   return (
     <div>
       <dt>{label}</dt>
-      <dd><strong>{value}</strong> <span className={styles.muted}>{hint}</span></dd>
+      <dd>
+        <strong>{value}</strong> <span className={styles.muted}>{hint}</span>
+      </dd>
     </div>
   );
 }
@@ -89,12 +102,14 @@ export default function StatisticsModal({ onClose }: { onClose: () => void }) {
   const [period, setPeriod] = useState('30');
   const [date, setDate] = useState(today);
   const [country, setCountry] = useState(ALL_COUNTRIES);
-  const [tab, setTab] = useState('pages');
+  const [tab, setTab] = useState('summary');
   const [stats, setStats] = useState<Stats | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  /** Onglets déjà ouverts : leur contenu est gardé (chargement, réglages non enregistrés). */
+  const [opened, setOpened] = useState<string[]>([]);
+  const [dirty, setDirty] = useState(false);
+  const topRef = useRef<HTMLDivElement | null>(null);
   const lastRequest = useRef(0);
 
   const load = useCallback(async () => {
@@ -119,8 +134,20 @@ export default function StatisticsModal({ onClose }: { onClose: () => void }) {
     }
   }, [period, date, country]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load();
+  }, [load]);
 
+  function openTab(id: string) {
+    setTab(id);
+    setOpened((ids) => (ids.includes(id) ? ids : [...ids, id]));
+    // Chaque onglet s'affiche depuis le haut
+    const body = topRef.current?.parentElement;
+    if (body) body.scrollTop = 0;
+  }
+
+  // L'historique couvre tous les mois et les réglages valent pour tout : la période n'y change rien
+  const usesFilters = tab !== 'history' && tab !== 'settings';
   // Le pays choisi reste dans la liste même sans visite sur la période
   const countryCodes = [...new Set([...(stats?.allCountries ?? []), ...(country === ALL_COUNTRIES ? [] : [country])])];
   const contact = stats?.contactDetail;
@@ -132,27 +159,38 @@ export default function StatisticsModal({ onClose }: { onClose: () => void }) {
       size="xl"
       onClose={onClose}
       footer={null}
+      tabs={TABS}
+      activeTab={tab}
+      onTabChange={openTab}
+      dirty={dirty}
     >
-      <div className={styles.filters}>
-        <SelectField label="Période" value={period} onChange={setPeriod} options={PERIODS} />
-        {period === 'date' ? (
-          <TextField label="Jour" type="date" value={date} onChange={(value) => setDate(value || today())} />
-        ) : null}
-        <SelectField
-          label="Pays"
-          value={country}
-          onChange={setCountry}
-          options={[
-            { value: ALL_COUNTRIES, label: 'Tous les pays' },
-            ...countryCodes.map((code) => ({ value: code, label: formatCountry(code) })),
-          ]}
-        />
-      </div>
+      <div ref={topRef} />
+      {usesFilters ? (
+        <div className={styles.filters}>
+          <SelectField label="Période" value={period} onChange={setPeriod} options={PERIODS} />
+          {period === 'date' ? (
+            <TextField label="Jour" type="date" value={date} onChange={(value) => setDate(value || today())} />
+          ) : null}
+          <SelectField
+            label="Pays"
+            value={country}
+            onChange={setCountry}
+            options={[
+              { value: ALL_COUNTRIES, label: 'Tous les pays' },
+              ...countryCodes.map((code) => ({ value: code, label: formatCountry(code) })),
+            ]}
+          />
+        </div>
+      ) : null}
 
-      {error ? <AdminNotice tone="danger">{error}</AdminNotice> : null}
-      {!stats && loading ? <p className={styles.muted} role="status">Chargement…</p> : null}
+      {error && tab !== 'history' ? <AdminNotice tone="danger">{error}</AdminNotice> : null}
+      {!stats && loading && tab !== 'history' ? (
+        <p className={styles.muted} role="status">
+          Chargement…
+        </p>
+      ) : null}
 
-      {stats ? (
+      {stats && usesFilters ? (
         <div className={`${styles.stack} ${loading ? styles.refreshing : ''}`} aria-busy={loading}>
           {stats.partial ? (
             <AdminNotice tone="warning">
@@ -162,88 +200,137 @@ export default function StatisticsModal({ onClose }: { onClose: () => void }) {
           ) : null}
           {stats.onlyIncluded ? (
             <AdminNotice tone="warning">
-              Seules certaines adresses IP sont comptées. Pour tout compter, videz « Compter uniquement ces adresses IP »
-              dans les réglages avancés.
+              Seules certaines adresses IP sont comptées. Pour tout compter, videz « Compter uniquement ces adresses IP
+              » dans l’onglet Réglages.
             </AdminNotice>
           ) : null}
 
-          <div>
-            <div className={styles.kpis}>
-              <Kpi
-                label="Visiteurs (estimation)"
-                value={stats.totals.visitors}
-                before={stats.previous?.visitors}
-                hint="Personnes différentes, d’après l’adresse IP"
-              />
-              <Kpi
-                label="Visites"
-                value={stats.totals.visits}
-                before={stats.previous?.visits}
-                hint="Une personne peut venir plusieurs fois"
-              />
-              <Kpi
-                label="Pages vues"
-                value={stats.totals.views}
-                before={stats.previous?.views}
-                hint="Toutes les pages ouvertes"
-              />
-              <Kpi
-                label="Prises de contact"
-                value={stats.totals.contacts}
-                before={stats.previous?.contacts}
-                hint={contact ? `Formulaire : ${contact.form} · E-mail : ${contact.email} · Téléphone : ${contact.phone}` : ''}
-              />
-            </div>
-            <p className={styles.note}>
-              {stats.previous
-                ? '« Avant » : période précédente de même durée, ou mois précédent (arrêté au même moment si le mois est en cours).'
-                : 'Pas de comparaison : les données de la période précédente ne sont pas complètes.'}
-              {' '}Pour l’e-mail et le téléphone, ce sont les clics qui sont comptés.
-            </p>
-          </div>
-
-          {stats.daily.length > 1 ? (
-            <section>
-              <h3 className={styles.title}>Jour par jour</h3>
-              <div className={styles.chart}>
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={stats.daily} margin={{ top: 8, right: 12, bottom: 0, left: -18 }}>
-                    <CartesianGrid stroke="#eceae3" vertical={false} />
-                    <XAxis
-                      dataKey="date"
-                      tickFormatter={(day) => formatDay(String(day))}
-                      minTickGap={28}
-                      tick={{ fontSize: 12, fill: '#4a5a56' }}
-                      axisLine={{ stroke: '#cfc9bb' }}
-                      tickLine={false}
-                    />
-                    <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: '#4a5a56' }} axisLine={false} tickLine={false} />
-                    <Tooltip labelFormatter={(day) => formatDay(String(day), true)} />
-                    <Legend formatter={(name) => <span className={styles.legend}>{name}</span>} />
-                    <Line dataKey="visits" name="Visites" stroke={CHART.visits} strokeWidth={2} dot={false} activeDot={{ r: 4 }} isAnimationActive={false} />
-                    <Line dataKey="views" name="Pages vues" stroke={CHART.views} strokeWidth={2} dot={false} activeDot={{ r: 4 }} isAnimationActive={false} />
-                  </LineChart>
-                </ResponsiveContainer>
+          {tab === 'summary' ? (
+            <>
+              <div>
+                <div className={styles.kpis}>
+                  <Kpi
+                    label="Visiteurs (estimation)"
+                    value={stats.totals.visitors}
+                    before={stats.previous?.visitors}
+                    hint="Personnes différentes, d’après l’adresse IP"
+                  />
+                  <Kpi
+                    label="Visites"
+                    value={stats.totals.visits}
+                    before={stats.previous?.visits}
+                    hint="Une personne peut venir plusieurs fois"
+                  />
+                  <Kpi
+                    label="Pages vues"
+                    value={stats.totals.views}
+                    before={stats.previous?.views}
+                    hint="Toutes les pages ouvertes"
+                  />
+                  <Kpi
+                    label="Prises de contact"
+                    value={stats.totals.contacts}
+                    before={stats.previous?.contacts}
+                    hint={
+                      contact
+                        ? `Formulaire : ${contact.form} · E-mail : ${contact.email} · Téléphone : ${contact.phone}`
+                        : ''
+                    }
+                  />
+                </div>
+                <p className={styles.note}>
+                  {stats.previous
+                    ? '« Avant » : période précédente de même durée, ou mois précédent (arrêté au même moment si le mois est en cours).'
+                    : 'Pas de comparaison : les données de la période précédente ne sont pas complètes.'}{' '}
+                  Pour l’e-mail et le téléphone, ce sont les clics qui sont comptés.
+                </p>
               </div>
-              <details className={styles.fold}>
-                <summary>Voir les chiffres de chaque jour</summary>
-                <StatsTable
-                  label="Chiffres par jour"
-                  rows={[...stats.daily].reverse()}
-                  rowKey={(row) => row.date}
-                  columns={[
-                    { title: 'Jour', render: (row) => formatDay(row.date, true) },
-                    { title: 'Visites', numeric: true, render: (row) => row.visits },
-                    { title: 'Pages vues', numeric: true, render: (row) => row.views },
-                  ]}
-                />
-              </details>
-            </section>
+
+              {stats.daily.length > 1 ? (
+                <section>
+                  <h3 className={styles.title}>Jour par jour</h3>
+                  <div className={styles.chart}>
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart data={stats.daily} margin={{ top: 8, right: 12, bottom: 0, left: -18 }}>
+                        <CartesianGrid stroke="#eceae3" vertical={false} />
+                        <XAxis
+                          dataKey="date"
+                          tickFormatter={(day) => formatDay(String(day))}
+                          minTickGap={28}
+                          tick={{ fontSize: 12, fill: '#4a5a56' }}
+                          axisLine={{ stroke: '#cfc9bb' }}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          allowDecimals={false}
+                          tick={{ fontSize: 12, fill: '#4a5a56' }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <Tooltip labelFormatter={(day) => formatDay(String(day), true)} />
+                        <Legend formatter={(name) => <span className={styles.legend}>{name}</span>} />
+                        <Line
+                          dataKey="visits"
+                          name="Visites"
+                          stroke={CHART.visits}
+                          strokeWidth={2}
+                          dot={false}
+                          activeDot={{ r: 4 }}
+                          isAnimationActive={false}
+                        />
+                        <Line
+                          dataKey="views"
+                          name="Pages vues"
+                          stroke={CHART.views}
+                          strokeWidth={2}
+                          dot={false}
+                          activeDot={{ r: 4 }}
+                          isAnimationActive={false}
+                        />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
+                  <details className={styles.fold}>
+                    <summary>Voir les chiffres de chaque jour</summary>
+                    <StatsTable
+                      label="Chiffres par jour"
+                      rows={[...stats.daily].reverse()}
+                      rowKey={(row) => row.date}
+                      columns={[
+                        { title: 'Jour', render: (row) => formatDay(row.date, true) },
+                        { title: 'Visites', numeric: true, render: (row) => row.visits },
+                        { title: 'Pages vues', numeric: true, render: (row) => row.views },
+                      ]}
+                    />
+                  </details>
+                </section>
+              ) : null}
+
+              <section>
+                <h3 className={styles.title}>Comportement des visiteurs</h3>
+                <dl className={styles.details}>
+                  <Detail
+                    label="Pages par visite"
+                    value={stats.details.pagesPerVisit === null ? '—' : formatNumber(stats.details.pagesPerVisit)}
+                    hint="en moyenne"
+                  />
+                  <Detail
+                    label="Temps habituel par page"
+                    value={formatDuration(stats.details.medianSeconds)}
+                    hint="la moitié des durées mesurées sont plus courtes, l’autre plus longues"
+                  />
+                  <Detail
+                    label="Visites d’une seule page"
+                    value={stats.details.singlePagePercent === null ? '—' : `${stats.details.singlePagePercent} %`}
+                    hint="souvent normal : la personne a pu trouver ce qu’elle cherchait"
+                  />
+                </dl>
+              </section>
+            </>
           ) : null}
 
-          <section>
-            <AdminTabs variant="pills" tabs={TABS} active={tab} onChange={setTab} />
-            <div className={styles.panel}>
+          {tab !== 'summary' && tab !== 'visitors' ? (
+            <div>
               {tab === 'pages' ? (
                 <StatsTable
                   key="pages"
@@ -295,7 +382,10 @@ export default function StatisticsModal({ onClose }: { onClose: () => void }) {
                     rows={stats.cities}
                     rowKey={(row) => `${row.country}|${row.city}`}
                     columns={[
-                      { title: 'Ville (approximative)', render: (row) => `${formatCity(row.city)} (${formatCountry(row.country)})` },
+                      {
+                        title: 'Ville (approximative)',
+                        render: (row) => `${formatCity(row.city)} (${formatCountry(row.country)})`,
+                      },
                       { title: 'Visites', numeric: true, render: (row) => formatNumber(row.visits) },
                     ]}
                   />
@@ -327,41 +417,25 @@ export default function StatisticsModal({ onClose }: { onClose: () => void }) {
                 />
               ) : null}
             </div>
-          </section>
-
-          <details className={styles.fold}>
-            <summary>Comportement des visiteurs</summary>
-            <dl className={styles.details}>
-              <Detail
-                label="Pages par visite"
-                value={stats.details.pagesPerVisit === null ? '—' : formatNumber(stats.details.pagesPerVisit)}
-                hint="en moyenne"
-              />
-              <Detail
-                label="Temps habituel par page"
-                value={formatDuration(stats.details.medianSeconds)}
-                hint="la moitié des durées mesurées sont plus courtes, l’autre plus longues"
-              />
-              <Detail
-                label="Visites d’une seule page"
-                value={stats.details.singlePagePercent === null ? '—' : `${stats.details.singlePagePercent} %`}
-                hint="souvent normal : la personne a pu trouver ce qu’elle cherchait"
-              />
-            </dl>
-          </details>
-
-          <details className={styles.fold} onToggle={(e) => { if (e.currentTarget.open) setHistoryOpen(true); }}>
-            <summary>Historique mois par mois</summary>
-            {historyOpen ? <StatsHistory /> : null}
-          </details>
-
-          <details className={styles.fold} onToggle={(e) => { if (e.currentTarget.open) setAdvancedOpen(true); }}>
-            <summary>Réglages avancés : robots, adresses IP et visiteurs</summary>
-            {advancedOpen ? (
-              <StatsAdvanced visitors={stats.visitors} excludeBots={stats.excludeBots} onChanged={load} />
-            ) : null}
-          </details>
+          ) : null}
         </div>
+      ) : null}
+
+      {opened.includes('history') ? (
+        <div hidden={tab !== 'history'}>
+          <StatsHistory />
+        </div>
+      ) : null}
+
+      {opened.includes('visitors') || opened.includes('settings') ? (
+        <StatsAdvanced
+          section={tab === 'visitors' || tab === 'settings' ? tab : null}
+          visitors={stats?.visitors ?? null}
+          excludeBots={stats?.excludeBots ?? null}
+          loading={loading}
+          onChanged={load}
+          onDirtyChange={setDirty}
+        />
       ) : null}
     </AdminModal>
   );

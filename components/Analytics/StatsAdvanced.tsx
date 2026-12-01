@@ -36,16 +36,27 @@ function parseFilter(raw: string | undefined): IpFilter {
   }
 }
 
-/** Réglages avancés : robots, IP à ignorer et détail des visiteurs. */
+/**
+ * Onglets « Visiteurs » et « Réglages ». Un seul composant, gardé monté : un
+ * visiteur ignoré dans la liste apparaît aussitôt dans les réglages.
+ */
 export default function StatsAdvanced({
+  section,
   visitors,
   excludeBots,
+  loading,
   onChanged,
+  onDirtyChange,
 }: {
-  visitors: StatsVisitor[];
-  excludeBots: boolean;
+  /** null : un autre onglet est affiché, les changements en cours sont gardés. */
+  section: 'visitors' | 'settings' | null;
+  /** null tant que les statistiques ne sont pas chargées. */
+  visitors: StatsVisitor[] | null;
+  excludeBots: boolean | null;
+  loading: boolean;
   /** Recharge les statistiques après un changement de réglage. */
   onChanged: () => void;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   const [filter, setFilter] = useState<IpFilter | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -56,13 +67,25 @@ export default function StatsAdvanced({
   useEffect(() => {
     let mounted = true;
     adminFetch<{ settings: Record<string, string> }>('/api/admin/site-settings?keys=analytics_ip_filter')
-      .then((json) => { if (mounted) setFilter(parseFilter(json.settings.analytics_ip_filter)); })
-      .catch((e: Error) => { if (mounted) setFeedback({ tone: 'danger', text: e.message }); });
+      .then((json) => {
+        if (mounted) setFilter(parseFilter(json.settings.analytics_ip_filter));
+      })
+      .catch((e: Error) => {
+        if (mounted) setFeedback({ tone: 'danger', text: e.message });
+      });
     adminFetch<{ ip: string | null }>('/api/admin/analytics/my-ip')
-      .then((json) => { if (mounted) setMyIp(json.ip); })
+      .then((json) => {
+        if (mounted) setMyIp(json.ip);
+      })
       .catch(() => {});
-    return () => { mounted = false; };
+    return () => {
+      mounted = false;
+    };
   }, []);
+
+  useEffect(() => {
+    onDirtyChange(dirty);
+  }, [dirty, onDirtyChange]);
 
   async function run(action: () => Promise<string>) {
     setBusy(true);
@@ -130,89 +153,110 @@ export default function StatsAdvanced({
     });
   }
 
-  return (
-    <div className={styles.stack}>
-      <AdminSection title="Robots">
-        <ToggleField
-          label="Ne pas compter les robots"
-          hint="Retire les robots connus, ainsi que les visites de moins de 1,5 seconde sans aucune interaction."
-          checked={excludeBots}
-          disabled={busy}
-          onChange={(next) =>
-            run(async () => {
-              await adminFetch('/api/admin/analytics/settings', {
-                method: 'POST',
-                body: JSON.stringify({ excludeBots: next }),
-              });
-              return next ? 'Les robots ne sont plus comptés.' : 'Les robots sont maintenant comptés.';
-            })
+  if (!section) return null;
+
+  // Visible dans les deux onglets : on peut enregistrer là où l'on vient d'agir
+  const saveBar = (
+    <>
+      {dirty && filter ? (
+        <div className={styles.saveBar}>
+          <span>Changements non enregistrés</span>
+          <AdminButton
+            variant="primary"
+            size="sm"
+            loading={busy}
+            onClick={() =>
+              run(async () => {
+                await writeFilter(filter);
+                return 'Réglages enregistrés.';
+              })
+            }
+          >
+            Enregistrer
+          </AdminButton>
+        </div>
+      ) : null}
+      {feedback ? <AdminNotice tone={feedback.tone}>{feedback.text}</AdminNotice> : null}
+    </>
+  );
+
+  if (section === 'settings')
+    return (
+      <div className={styles.stack}>
+        {saveBar}
+        <AdminSection title="Robots">
+          <ToggleField
+            label="Ne pas compter les robots"
+            hint="Retire les robots connus, ainsi que les visites de moins de 1,5 seconde sans aucune interaction."
+            checked={excludeBots ?? true}
+            disabled={busy || excludeBots === null}
+            onChange={(next) =>
+              run(async () => {
+                await adminFetch('/api/admin/analytics/settings', {
+                  method: 'POST',
+                  body: JSON.stringify({ excludeBots: next }),
+                });
+                return next ? 'Les robots ne sont plus comptés.' : 'Les robots sont maintenant comptés.';
+              })
+            }
+          />
+        </AdminSection>
+
+        <AdminSection
+          title="Visites à ignorer"
+          description="Vos visites ne sont pas comptées quand vous êtes connecté à l’admin. Ajoutez votre adresse IP pour les ignorer aussi quand vous ne l’êtes pas."
+          actions={
+            myIp && filter && !filter.exclude.includes(myIp) ? (
+              <AdminButton
+                size="sm"
+                onClick={() => change({ ...filter, exclude: [...filter.exclude.filter(Boolean), myIp] })}
+              >
+                Ignorer mon adresse IP
+              </AdminButton>
+            ) : undefined
           }
-        />
-      </AdminSection>
+        >
+          {filter ? (
+            <>
+              <TextField
+                label="Adresses IP à ignorer"
+                hint="Une adresse par ligne."
+                multiline={4}
+                value={filter.exclude.join('\n')}
+                onChange={(value) => change({ ...filter, exclude: lines(value) })}
+              />
+              <TextField
+                label="Compter uniquement ces adresses IP"
+                hint="À laisser vide, sauf pour un test. Les totaux mensuels conservés n’en tiennent pas compte."
+                multiline={2}
+                value={filter.include.join('\n')}
+                onChange={(value) => change({ ...filter, include: lines(value) })}
+              />
+              {filter.excludeHashes.length ? (
+                <div className={styles.actions}>
+                  <span className={styles.muted}>
+                    {filter.excludeHashes.length} visiteur(s) sans adresse IP connue ignoré(s)
+                  </span>
+                  <AdminButton size="sm" disabled={busy} onClick={() => change({ ...filter, excludeHashes: [] })}>
+                    Ne plus les ignorer
+                  </AdminButton>
+                  <AdminButton size="sm" variant="dangerGhost" disabled={busy || dirty} onClick={deleteIgnored}>
+                    Supprimer leurs visites
+                  </AdminButton>
+                </div>
+              ) : null}
+            </>
+          ) : null}
+        </AdminSection>
+      </div>
+    );
 
-      <AdminSection
-        title="Visites à ignorer"
-        description="Vos visites ne sont pas comptées quand vous êtes connecté à l’admin. Ajoutez votre adresse IP pour les ignorer aussi quand vous ne l’êtes pas."
-        actions={
-          myIp && filter && !filter.exclude.includes(myIp) ? (
-            <AdminButton
-              size="sm"
-              onClick={() => change({ ...filter, exclude: [...filter.exclude.filter(Boolean), myIp] })}
-            >
-              Ignorer mon adresse IP
-            </AdminButton>
-          ) : undefined
-        }
-      >
-        {filter ? (
-          <>
-            <TextField
-              label="Adresses IP à ignorer"
-              hint="Une adresse par ligne."
-              multiline={4}
-              value={filter.exclude.join('\n')}
-              onChange={(value) => change({ ...filter, exclude: lines(value) })}
-            />
-            <TextField
-              label="Compter uniquement ces adresses IP"
-              hint="À laisser vide, sauf pour un test. Les totaux mensuels conservés n’en tiennent pas compte."
-              multiline={2}
-              value={filter.include.join('\n')}
-              onChange={(value) => change({ ...filter, include: lines(value) })}
-            />
-            {filter.excludeHashes.length ? (
-              <div className={styles.actions}>
-                <span className={styles.muted}>
-                  {filter.excludeHashes.length} visiteur(s) sans adresse IP connue ignoré(s)
-                </span>
-                <AdminButton size="sm" disabled={busy} onClick={() => change({ ...filter, excludeHashes: [] })}>
-                  Ne plus les ignorer
-                </AdminButton>
-                <AdminButton size="sm" variant="dangerGhost" disabled={busy || dirty} onClick={deleteIgnored}>
-                  Supprimer leurs visites
-                </AdminButton>
-              </div>
-            ) : null}
-          </>
-        ) : null}
-        {dirty && filter ? (
-          <div className={styles.actions}>
-            <AdminButton
-              variant="primary"
-              loading={busy}
-              onClick={() => run(async () => { await writeFilter(filter); return 'Réglages enregistrés.'; })}
-            >
-              Enregistrer les visites à ignorer
-            </AdminButton>
-          </div>
-        ) : null}
-        {feedback ? <AdminNotice tone={feedback.tone}>{feedback.text}</AdminNotice> : null}
-      </AdminSection>
+  if (!visitors) return null;
 
-      <AdminSection
-        title="Détail des visiteurs"
-        description="Un visiteur correspond à une adresse IP. Après avoir choisi « Ignorer », enregistrez la liste ci-dessus."
-      >
+  return (
+    <div className={`${styles.stack} ${loading ? styles.refreshing : ''}`} aria-busy={loading}>
+      {saveBar}
+      <AdminSection description="Un visiteur correspond à une adresse IP. « Ignorer » retire ses visites des statistiques, une fois le changement enregistré.">
         <StatsTable
           label="Détail des visiteurs"
           rows={visitors}
@@ -224,7 +268,9 @@ export default function StatsAdvanced({
                 <details className={styles.visitor}>
                   <summary>{row.ip ?? 'Adresse IP inconnue'}</summary>
                   <p>Pages : {row.pages.map(formatPage).join(', ')}</p>
-                  <p>Plus longue visite : {formatDuration(Math.round(row.durationMs / 1000))} · Clics : {row.clicks}</p>
+                  <p>
+                    Plus longue visite : {formatDuration(Math.round(row.durationMs / 1000))} · Clics : {row.clicks}
+                  </p>
                   <p>Navigateur : {row.userAgent ?? 'inconnu'}</p>
                 </details>
               ),
@@ -236,7 +282,11 @@ export default function StatsAdvanced({
               title: 'Dernière visite',
               render: (row) =>
                 new Date(row.lastVisit).toLocaleString('fr-FR', {
-                  timeZone: 'Europe/Paris', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+                  timeZone: 'Europe/Paris',
+                  day: 'numeric',
+                  month: 'short',
+                  hour: '2-digit',
+                  minute: '2-digit',
                 }),
             },
             {
